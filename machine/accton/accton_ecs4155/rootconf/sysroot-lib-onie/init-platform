@@ -1,0 +1,44 @@
+# This script fragment is sourced by /etc/init.d/init-arch.sh, which
+# in turn executes the init_platform_pre_arch() and
+# init_platform_post_arch() functions.
+
+# A machine can use this feature to run any early boot scripts needed
+# by the machine.  A typical usage would be to initialize specific
+# hardware devices.
+
+# Use this function to perform any initializations required by the
+# architecture specific initialization.  This function executes before
+# the architecture initializations.
+
+#init_platform_pre_arch()
+#{
+#}
+
+init_arch()
+{
+    # Disable CPLD watchdog (same as U-Boot disable_watchdog: i2c dev 0; i2c mw 0x33 0x40 0x30)
+    i2cset -f -y 0 0x33 0x40 0x30
+
+    echo "Watchdog already disable ..."
+
+    # ECS4155 U-Boot env is in SPI NOR at 0x400000 (mtd1 offset 0), size 64KB
+    mtd=$(grep -E 'spi_flash_part1|uboot-env' /proc/mtd | head -1 | sed -e 's/:.*$//')
+    [ -c "/dev/$mtd" ] || {
+        log_failure_msg "Unable to find u-boot environment mtd device: /dev/$mtd"
+        return 1
+    }
+    (cat <<EOF
+# MTD device name       Device offset   Env. size       Flash sector size
+/dev/$mtd               0x00000000      0x10000         0x10000
+EOF
+) > /etc/fw_env.config
+
+
+}
+
+# Use this function to perform any post-initializations or clean-up.
+# This function executes after the architecture initializations.
+#init_platform_post_arch()
+#{
+#}
+

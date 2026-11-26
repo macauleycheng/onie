@@ -1,0 +1,23 @@
+#!/bin/sh
+
+# Overrides install.sh
+
+## Default implementation for updating u-boot env
+update_uboot_env()
+{
+    echo ">>> update_uboot_env <<<"
+    (cat <<EOF
+onie_boot_reason
+onie_version $image_version
+onie_build_date $image_build_date
+EOF
+    ) | fw_setenv -f -s -
+}
+
+install_image()
+{
+    # ECS4155: ONIE installation into eMMC / SPI NOR is not defined yet.
+    # Stage 1 boots ONIE over TFTP from U-Boot only.
+    echo "ERROR: ONIE self-install is not supported on ECS4155 yet" >&2
+    return 1
+}

@@ -1,0 +1,16 @@
+# Platform specific uninstall routine
+
+uninstall_system()
+{
+    # ECS4155: do not touch eMMC here. mmcblk0p1..p4 are the Accton
+    # recovery/agent/diag/ecos partitions. The ONIE eMMC layout is TBD.
+
+    # Delete the one time onie_boot_reason variable
+    fw_setenv -f onie_boot_reason > /dev/null 2>&1
+
+    # Set nos_bootcmd to a no-op to keep us in this state until NOS is installed
+    fw_setenv -f nos_bootcmd true > /dev/null 2>&1
+
+    return 0
+}
+
