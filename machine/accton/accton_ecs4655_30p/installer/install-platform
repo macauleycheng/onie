@@ -196,7 +196,8 @@ install_onie_kernel()
     ecs4655_cleanup
 }
 
-# Accton U-Boot integration:
+# U-Boot environment. Works with both the Accton U-Boot and the ONIE U-Boot
+# built for this machine (u-boot/0008):
 #   onie_boot  load and start ONIE from p1 (SONiC's boot menu calls it)
 #   preboot    "run set_console" only. The Accton default preboot runs
 #              "boota", whose check_partitions() would rewrite the GPT.
@@ -219,12 +220,31 @@ update_uboot_env()
     fi
 
     env_file=$(mktemp) || ecs4655_fail "Unable to create temp file"
-    cat > "$env_file" <<'EOF'
-onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
+    case "$(fw_printenv -n onie_bootcmd 2>/dev/null)" in
+        */onie/onie.itb*)
+            # ONIE U-Boot (accton_ecs4655_30p): onie_bootcmd already loads
+            # the image from eMMC. Keep its onie_boot alias and drop the
+            # Accton preboot.
+            echo "U-Boot: ONIE"
+            cat > "$env_file" <<'EOF'
+onie_boot run onie_bootcmd
+preboot
+bootdelay 3
+onie_boot_reason
+EOF
+            ;;
+        *)
+            # Accton U-Boot. The kernel arguments are spelled out so that
+            # onie_boot does not depend on Accton variables.
+            echo "U-Boot: Accton"
+            cat > "$env_file" <<'EOF'
+onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs console=ttyS0,115200 mem=3582M && bootm 0x210000000
 preboot run set_console
 bootdelay 3
 onie_boot_reason
 EOF
+            ;;
+    esac
     echo "onie_version $image_version" >> "$env_file"
     echo "onie_build_date $image_build_date" >> "$env_file"
     if [ "$set_bootcmd" = "yes" ] ; then

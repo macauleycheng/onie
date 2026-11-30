@@ -13,7 +13,7 @@ FIRMWARE_UPDATE_ENABLE = no
 
 UBOOT_ENABLE ?= yes
 
-UBOOT_MACHINE = tomcat_alleycat5
+UBOOT_MACHINE = accton_ecs4655_30p
 
 KERNEL_DTB = marvell/ac5x_4G_db.dtb
 KERNEL_DTB_PATH = dts/$(KERNEL_DTB)

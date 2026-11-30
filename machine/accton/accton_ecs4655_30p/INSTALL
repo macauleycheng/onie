@@ -28,9 +28,9 @@ the Marvell SDK patch). ECS4655-specific changes:
   - installer/install-platform: the ONIE updater partitions the eMMC,
     stores onie.itb on p1 and sets the U-Boot environment (see below).
     ONIE uninstall and the demo installer do not write eMMC.
-  - The U-Boot built by ONIE (tomcat_alleycat5) is NOT used. The board
-    keeps the Accton U-Boot 2018.03_AC5. It is only built because the ONIE
-    image rules require it.
+  - u-boot/0007, 0008: ONIE U-Boot for this board (accton_ecs4655_30p).
+    It is optional; ONIE and SONiC also run with the Accton U-Boot. See
+    "ONIE U-Boot" below. Status: builds; not yet run on hardware.
 
 Cross-Compiling ONIE
 ====================
@@ -83,8 +83,9 @@ The outputs are in ${HOME}/src/onie/build/images on the host:
 
   accton_ecs4655_30p-r0.itb                  ONIE FIT image (kernel, initrd, DTB)
   onie-updater-arm64-accton_ecs4655_30p-r0   ONIE updater (onie-self-update)
-  accton_ecs4655_30p-r0.u-boot               U-Boot from the template. NOT for
-                                             this board, do not flash it.
+  accton_ecs4655_30p-r0.u-boot               ONIE U-Boot (BL33 only, with DTB).
+                                             Not a flash image by itself, see
+                                             "ONIE U-Boot" below.
 
 To pick up new commits from the fork, run "git pull" in ${HOME}/src/onie
 on the host, then repeat step 4.
@@ -156,13 +157,86 @@ size, so use HTTP or a USB stick:
 
 The installer reboots into SONiC when it is done.
 
+ONIE U-Boot
+===========
+
+accton_ecs4655_30p-r0.u-boot is U-Boot 2018.03 with the Marvell SDK patch,
+AC5X SoC updates (u-boot/0007) and this board (u-boot/0008):
+
+  - DTB from the Accton ECS4655 loader (UART 328MHz, eMMC HS200, neta0 with
+    88E1510 on MDIO 0)
+  - DRAM size from the DDR firmware (the template U-Boot fixed it at 512MB)
+  - U-Boot environment in SPI NOR at 0x400000, 64KB (same as the Accton
+    U-Boot, so the existing environment is kept)
+  - board_init: PCA9545 mux channel 1, prints the boot flash (CPLD 0x0b)
+  - board_late_init: stops the CPLD boot timer (CPLD 0x40 = 0x30), sets
+    ethaddr and serial# from the Accton hwinfo (SPI NOR 0x300000)
+  - default environment: ONIE standard bootcmd
+    ("run check_boot_reason; run nos_bootcmd; run onie_bootcmd"),
+    onie_bootcmd loads /onie/onie.itb from eMMC p1, onie_boot alias,
+    bootdelay 3
+
+It is BL33 only. The SPI image also needs mv_ddr, ATF (BL1, FIP) and the
+TIM header. Those come from the Accton loader build, which packages an
+external BL33 when EXT_BL33 is set (A55_Bootloader_Build.sh in the
+EC_VOB tree, src/prom/loader/u-boot-2018.03_AC5):
+
+  $ export EXT_BL33=/path/to/accton_ecs4655_30p-r0.u-boot
+  $ ./A55_Bootloader_Build.sh ecs4155 <version>
+  -> bin_files/ac5-bootloader-image-ecs4155_simba_v1.0-ext-bl33-spi.bin
+
+  The script deletes bin_files/*.bin first. Copy the Accton loader image
+  out of bin_files before running it.
+
+Step 1: test in RAM (no flash writes). The running Accton U-Boot has
+relocated itself to the top of DRAM, so 0x200000000 (the ONIE U-Boot
+link address) is free:
+
+  Marvell>> tftpboot 0x200000000 accton_ecs4655_30p-r0.u-boot
+  Marvell>> dcache off
+  Marvell>> icache off
+  Marvell>> go 0x200000000
+
+  Check: console output, "Boot Loader Flash", DRAM size, printenv (ethaddr
+  and serial# from hwinfo), mmc info, ping, run onie_boot, and the SONiC
+  boot menu (boot). A power cycle returns to the Accton U-Boot.
+
+Step 2: write the SPI image to the secondary flash. The CPLD (i2c bus 0,
+0x33) register 0x0e selects which flash the SPI controller accesses
+(0x02 = secondary). Read and restore the original value; do not run
+saveenv and do not reset while the secondary flash is selected.
+
+  Marvell>> i2c dev 0
+  Marvell>> i2c md 0x33 0x0e 1                    # note the value
+  Marvell>> sf probe 0
+  Marvell>> sf read 0x210000000 0 0x800000         # whole primary flash
+  Marvell>> i2c mw 0x33 0x0e 0x2
+  Marvell>> i2c md 0x33 0x0e 1                    # must be 02
+  Marvell>> sf probe 0
+  Marvell>> sf update 0x210000000 0 0x800000       # clone: hwinfo + env
+  Marvell>> tftpboot 0x220000000 ac5-bootloader-image-ecs4155_simba_v1.0-ext-bl33-spi.bin
+  Marvell>> sf update 0x220000000 0 $filesize      # new loader
+  Marvell>> i2c mw 0x33 0x0e <original value>
+  Marvell>> sf probe 0
+
+  The secondary flash then has the ONIE U-Boot and a copy of hwinfo and
+  the environment. The primary flash still has the Accton loader. Boot
+  from the secondary flash with the CPLD procedure from the hardware
+  team; if the new loader does not come up, the CPLD boot timeout falls
+  back to the other flash.
+
+Step 3: only after the secondary flash boots correctly, write the same
+image to the primary flash (0x0e at its original value).
+
 Still manual
 ============
 
-  - The Accton U-Boot in SPI NOR is not changed. Its compiled-in default
-    environment still boots the Accton runtime ("boota"). After
-    "env default -a" in U-Boot, run the ONIE updater again from a TFTP
-    booted ONIE.
+  - With the Accton U-Boot, its compiled-in default environment still
+    boots the Accton runtime ("boota"). After "env default -a" in U-Boot,
+    run the ONIE updater again from a TFTP booted ONIE. The ONIE U-Boot
+    does not have this problem.
+  - The ONIE updater does not write the SPI loader. Flashing the ONIE
+    U-Boot is manual (see "ONIE U-Boot").
   - The Accton runtime cannot run on the ONIE eMMC layout. To go back,
     restore the Accton GPT and runtime.
 
