@@ -47,3 +47,43 @@ Use the Accton kernel and DTB with the ONIE initramfs
   Marvell>> booti 0x208000000 0x206000000:${filesize} 0x201000000
 
 Serial console is 115200 8N1.
+
+Stage 2: boot ONIE from eMMC (verified)
+=======================================
+
+The ONIE FIT image is stored as a file in the Accton "ecos" partition
+(mmcblk0p4, ext4). The GPT is not changed, so the Accton loader's
+check_partitions() does not rewrite it.
+
+1. Copy the image to eMMC (from the ONIE shell):
+
+  ONIE:/ # mkdir -p /mnt/ecos
+  ONIE:/ # mount /dev/mmcblk0p4 /mnt/ecos
+  ONIE:/ # mkdir -p /mnt/ecos/onie
+  ONIE:/ # tftp -g -r accton_ecs4155-r0.itb -l /mnt/ecos/onie/onie.itb <TFTP_IP>
+  ONIE:/ # sync; umount /mnt/ecos
+
+2. Add the boot switch to the Accton U-Boot environment (paste, do not
+   retype; underscores and commas matter):
+
+  setenv onie_bootcmd 'ext4load mmc 0:4 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000'
+  setenv preboot 'run set_console; if test "${onie_boot}" = "once"; then setenv onie_boot no; saveenv; run onie_bootcmd; fi; if test "${onie_boot}" = "yes"; then run onie_bootcmd; fi; setenv bootargs $mtdparts   $console  $mem_set $root rw  $ramdisk_size $quiet $bootargs_ext; boota;'
+  setenv onie_boot no
+  saveenv
+
+   onie_boot values:
+     once  boot ONIE on the next boot only, then back to the Accton runtime
+     yes   always boot ONIE
+     no    always boot the Accton runtime (default)
+
+   If ONIE cannot be loaded, preboot falls through to "boota" (Accton
+   runtime).
+
+3. Select ONIE:
+
+  From U-Boot:  setenv onie_boot once; saveenv; reset
+  From ONIE:    fw_setenv onie_boot once   (or yes / no)
+
+Do not put spaces after commas in bootargs (e.g. "console=ttyS0,115200").
+A space splits it into two kernel arguments and the console stays silent
+after "Starting kernel".
