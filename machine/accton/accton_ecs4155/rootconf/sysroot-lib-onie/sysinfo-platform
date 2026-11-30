@@ -1,0 +1,61 @@
+# Accton ECS4155 platform sysinfo
+#
+# ECS4155 has no TLV EEPROM. The MAC address and serial number are kept by
+# the Accton loader in the SPI NOR "hwinfo" partition (0x300000), using the
+# FS_HW_Info_T layout from the Accton U-Boot (include/ams_common.h):
+#
+#   offset  size  field
+#   0x00    6     mac_addr          binary MAC address
+#   0x06    22    serial_no         NUL-terminated string
+#   0x1c    6     agent_hw_ver      NUL-terminated string
+#   0x22    10    manufacture_date  "YYYY-MM-DD", not NUL-terminated
+#
+# The partition is read-only in the ONIE DTB. These functions only read it.
+
+# Print the /dev/mtdN device of the "hwinfo" partition, or nothing.
+ecs4155_hwinfo_dev()
+{
+    local mtd
+    mtd=$(grep '"hwinfo"' /proc/mtd | sed -e 's/:.*$//')
+    [ -n "$mtd" ] && [ -c "/dev/$mtd" ] && echo "/dev/$mtd"
+}
+
+# Print a printable ASCII string field from hwinfo.
+#   $1 - byte offset
+#   $2 - field size in bytes
+ecs4155_hwinfo_str()
+{
+    local dev
+    dev=$(ecs4155_hwinfo_dev)
+    [ -n "$dev" ] || return 1
+    # Cut at the first NUL, then drop anything outside printable ASCII
+    # (erased flash reads as 0xff).
+    dd if="$dev" bs=1 skip="$1" count="$2" 2>/dev/null | \
+        tr '\000' '\n' | head -n 1 | tr -cd '\040-\176'
+}
+
+get_ethaddr_platform()
+{
+    local dev mac
+    dev=$(ecs4155_hwinfo_dev)
+    [ -n "$dev" ] || return 1
+    mac=$(hexdump -n 6 -e '6/1 "%02x:"' "$dev" 2>/dev/null | sed -e 's/:$//')
+    case "$mac" in
+        ??:??:??:??:??:??) ;;
+        *) return 1 ;;
+    esac
+    # Reject erased (ff), all-zero and multicast addresses. Returning
+    # nothing makes onie-sysinfo fall back to the eth0 address.
+    case "$mac" in
+        ff:ff:ff:ff:ff:ff|00:00:00:00:00:00) return 1 ;;
+    esac
+    if [ $(( 0x${mac%%:*} & 1 )) -ne 0 ] ; then
+        return 1
+    fi
+    echo "$mac"
+}
+
+get_serial_num_platform()
+{
+    ecs4155_hwinfo_str 6 22
+}

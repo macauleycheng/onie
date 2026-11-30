@@ -17,7 +17,13 @@ the Marvell SDK patch). Differences from the template:
     rules require it.
   - init-platform: disables the CPLD watchdog (i2c bus 0, addr 0x33, reg
     0x40 = 0x30, same as U-Boot "disable_watchdog") and points
-    /etc/fw_env.config at SPI NOR mtd1 (U-Boot env at 0x400000, 64KB).
+    /etc/fw_env.config at the SPI NOR "uboot-env" partition (U-Boot env at
+    0x400000, 64KB).
+  - kernel/0008: SPI NOR partitions match the Accton layout. Only
+    "uboot-env" is writable; loader and hwinfo are read-only.
+  - sysinfo-platform: MAC address and serial number are read from the
+    Accton "hwinfo" SPI partition (0x300000, FS_HW_Info_T). ONIE uses this
+    MAC for eth0. There is no TLV EEPROM, so onie-syseeprom does not work.
 
 Cross-Compiling ONIE
 ====================
