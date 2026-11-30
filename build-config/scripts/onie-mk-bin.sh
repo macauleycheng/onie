@@ -83,12 +83,20 @@ if [ "$env_sector_size" = "" ] || [ "$env_sector_size" = "0" ] ; then
     exit 1
 fi
 
-onie_uimage_size=$(grep onie_sz.b $MACHINE_CONFIG | sed -e 's/^.*=//' -e 's/\\.*$//')
-onie_uimage_size=$(( $onie_uimage_size + 0 ))
-if [ "$onie_uimage_size" = "" ] || [ "$onie_uimage_size" = "0" ] ; then
-    echo "ERROR: Unable to find onie_sz.b $MACHINE_CONFIG."
-    exit 1
-fi
+# Only the formats that place the onie-uimage inside the ROM image need
+# onie_sz.b.  Others (e.g. eMMC boot platforms) do not define it.
+case "$format" in
+    contiguous|contiguous-up|ubootenv_onie|contiguous-onie_uboot)
+        onie_uimage_size=$(grep onie_sz.b $MACHINE_CONFIG | sed -e 's/^.*=//' -e 's/\\.*$//')
+        onie_uimage_size=$(( $onie_uimage_size + 0 ))
+        if [ "$onie_uimage_size" = "" ] || [ "$onie_uimage_size" = "0" ] ; then
+            echo "ERROR: Unable to find onie_sz.b $MACHINE_CONFIG."
+            exit 1
+        fi
+        ;;
+    *)
+        ;;
+esac
 
 if [ "$format" = "contiguous" ] ; then
     # single ROM image : u-boot + env + onie-uimage
