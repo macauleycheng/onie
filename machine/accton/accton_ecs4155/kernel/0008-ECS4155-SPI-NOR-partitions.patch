@@ -1,0 +1,63 @@
+From: Macauley Cheng <macauley_cheng@accton.com>
+Date: Thu, 26 Nov 2026 15:00:00 +0800
+Subject: [PATCH] ECS4155: match SPI NOR partitions to the Accton U-Boot layout
+
+The template DTS puts "uboot-env" at 0x200000, which is inside the Accton
+loader on ECS4155 (env is at 0x400000). Re-define the SPI partitions and
+make everything except uboot-env read-only.
+
+---
+ arch/arm64/boot/dts/marvell/ac5x_4G_db.dts | 40 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed
+
+diff --git a/arch/arm64/boot/dts/marvell/ac5x_4G_db.dts b/arch/arm64/boot/dts/marvell/ac5x_4G_db.dts
+--- a/arch/arm64/boot/dts/marvell/ac5x_4G_db.dts
++++ b/arch/arm64/boot/dts/marvell/ac5x_4G_db.dts
+@@ -14,7 +14,44 @@
+ #include "ac5.dtsi"
+ 
+ / {
+-	model = "WNC Marvell AC5X 4G G3748 board";
++	model = "Accton ECS4155 board";
++};
++
++/*
++ * ECS4155 SPI NOR (8MB) layout, same as the Accton U-Boot / runtime:
++ *   0x000000-0x3fffff  loader (mv_ddr/ATF/U-Boot), read-only
++ *   0x400000-0x40ffff  U-Boot environment (64KB)
++ *   0x410000-0x6fffff  rest of Accton spi_flash_part1, read-only
++ *   0x700000-0x7fffff  Accton spi_flash_part2, read-only
++ */
++&spiflash0 {
++	/delete-node/ partition@0;
++	/delete-node/ parition@1;
++	/delete-node/ parition@2;
++	/delete-node/ parition@3;
++
++	loader@0 {
++		label = "U-Boot";
++		reg = <0x0 0x400000>;
++		read-only;
++	};
++
++	env@400000 {
++		label = "uboot-env";
++		reg = <0x400000 0x10000>;
++	};
++
++	spi-rest@410000 {
++		label = "spi_flash_part1_rest";
++		reg = <0x410000 0x2f0000>;
++		read-only;
++	};
++
++	spi-part2@700000 {
++		label = "spi_flash_part2";
++		reg = <0x700000 0x100000>;
++		read-only;
++	};
+ };
+ 
+ &eth0 {
+-- 
+2.25.1
