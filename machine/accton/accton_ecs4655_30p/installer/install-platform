@@ -1,23 +1,277 @@
 #!/bin/sh
 
-# Overrides install.sh
+# Accton ECS4655-30P ONIE installer, overrides installer/u-boot-arch/install-arch.
+#
+# ECS4655 keeps the Accton U-Boot in SPI NOR. ONIE lives as a FIT image file
+# on eMMC partition 1 and is started by the U-Boot "onie_boot" command.
+#
+# Target eMMC layout (GPT, /dev/mmcblk0):
+#   p1  ext4 "ONIE-BOOT"         256MB  /onie/onie.itb
+#   p2  ext4 "ONIE-TIP-CA-CERT"  200MB  TIP certificates, kept across NOS installs
+#   p3  "SONiC-OS"               rest   created by the NOS installer
+#
+# Behaviour depends on what is on the eMMC:
+#   - ONIE layout already present: replace /onie/onie.itb only. p2 and the
+#     NOS partitions are not touched.
+#   - Accton layout (recovery/agent/diag/ecos) or no partition table:
+#     re-partition the eMMC. THIS ERASES THE ACCTON RUNTIME AND ITS CONFIG.
+#   - Anything else: stop without writing.
+#
+# The SPI NOR (loader, hwinfo) is never written. Only the U-Boot environment
+# (mtd1 "uboot-env") is updated.
 
-## Default implementation for updating u-boot env
+ecs4655_disk=/dev/mmcblk0
+ecs4655_p1=${ecs4655_disk}p1
+ecs4655_p2=${ecs4655_disk}p2
+ecs4655_onie_label="ONIE-BOOT"
+ecs4655_ols_label="ONIE-TIP-CA-CERT"
+ecs4655_p1_size="+256M"
+ecs4655_p2_size="+200M"
+ecs4655_itb_dir="onie"
+ecs4655_itb_name="onie.itb"
+ecs4655_mnt=
+
+ecs4655_cleanup()
+{
+    if [ -n "$ecs4655_mnt" ] ; then
+        umount "$ecs4655_mnt" > /dev/null 2>&1
+        rmdir "$ecs4655_mnt" > /dev/null 2>&1
+        ecs4655_mnt=
+    fi
+}
+
+ecs4655_fail()
+{
+    echo "ERROR: $*"
+    ecs4655_cleanup
+    exit 1
+}
+
+# Print the filesystem label of a block device, or nothing.
+ecs4655_fs_label()
+{
+    blkid "$1" 2>/dev/null | sed -n 's/.* LABEL="\([^"]*\)".*/\1/p'
+}
+
+# Print "number:name" for every GPT partition.
+ecs4655_gpt_parts()
+{
+    sgdisk -p "$ecs4655_disk" 2>/dev/null | \
+        awk '/^ *[0-9]+ +[0-9]+ +[0-9]+ / { print $1 ":" $NF }'
+}
+
+# Print the GPT partition name of partition $1, or nothing.
+ecs4655_gpt_name()
+{
+    ecs4655_gpt_parts | sed -n "s/^$1://p"
+}
+
+# Print one of: onie, onie-no-ols, accton, empty, unknown
+ecs4655_disk_layout()
+{
+    local parts p1_label p2_label p2_name
+
+    parts=$(ecs4655_gpt_parts)
+    if [ -z "$parts" ] ; then
+        echo empty
+        return 0
+    fi
+
+    p1_label=$(ecs4655_fs_label "$ecs4655_p1")
+    if [ "$p1_label" = "$ecs4655_onie_label" ] ; then
+        p2_label=$(ecs4655_fs_label "$ecs4655_p2")
+        p2_name=$(ecs4655_gpt_name 2)
+        if [ "$p2_label" = "$ecs4655_ols_label" ] || [ "$p2_name" = "$ecs4655_ols_label" ] ; then
+            echo onie
+        elif [ "$(echo "$parts" | wc -l)" -eq 1 ] ; then
+            echo onie-no-ols
+        else
+            echo unknown
+        fi
+        return 0
+    fi
+
+    # Accton EC_VOB layout written by check_partitions() in the Accton loader
+    if [ "$(echo $parts)" = "1:recovery 2:agent 3:diag 4:ecos" ] ; then
+        echo accton
+        return 0
+    fi
+
+    echo unknown
+}
+
+# Unmount every mounted partition of the eMMC.
+ecs4655_umount_disk()
+{
+    local dev
+    for dev in $(awk -v d="$ecs4655_disk" 'index($1, d "p") == 1 { print $1 }' /proc/mounts) ; do
+        echo "Unmounting $dev"
+        umount "$dev" || ecs4655_fail "Unable to unmount $dev"
+    done
+}
+
+# Wait until the given block devices exist.
+ecs4655_wait_dev()
+{
+    local i dev missing
+    for i in $(seq 1 10) ; do
+        missing=
+        for dev in "$@" ; do
+            [ -b "$dev" ] || missing=yes
+        done
+        [ -z "$missing" ] && return 0
+        sleep 1
+    done
+    return 1
+}
+
+ecs4655_make_ols()
+{
+    echo "Creating $ecs4655_ols_label partition (p2) ..."
+    sgdisk -n 2:0:$ecs4655_p2_size -c 2:$ecs4655_ols_label -t 2:8300 "$ecs4655_disk" > /dev/null || \
+        ecs4655_fail "Unable to create partition 2"
+    partprobe "$ecs4655_disk"
+    ecs4655_wait_dev "$ecs4655_p2" || ecs4655_fail "$ecs4655_p2 did not appear"
+    mkfs.ext4 -F -q -L $ecs4655_ols_label "$ecs4655_p2" || \
+        ecs4655_fail "Unable to format $ecs4655_p2"
+}
+
+# Re-partition the eMMC into the ONIE layout. Destroys all data.
+ecs4655_partition_disk()
+{
+    local i
+
+    echo
+    echo "WARNING: re-partitioning $ecs4655_disk for ONIE."
+    echo "WARNING: this ERASES the Accton runtime, its configuration and all"
+    echo "WARNING: other data on the eMMC. Current partition table:"
+    sgdisk -p "$ecs4655_disk" 2>/dev/null | sed -n '/^Number/,$p'
+    echo
+    for i in 10 9 8 7 6 5 4 3 2 1 ; do
+        printf 'Press Ctrl-C to abort ... %2d\r' "$i"
+        sleep 1
+    done
+    echo
+
+    ecs4655_umount_disk
+
+    echo "Creating new GPT on $ecs4655_disk ..."
+    sgdisk -o "$ecs4655_disk" > /dev/null || ecs4655_fail "Unable to create GPT"
+    sgdisk -n 1:2048:$ecs4655_p1_size -c 1:$ecs4655_onie_label -t 1:8300 "$ecs4655_disk" > /dev/null || \
+        ecs4655_fail "Unable to create partition 1"
+    partprobe "$ecs4655_disk"
+    ecs4655_wait_dev "$ecs4655_p1" || ecs4655_fail "$ecs4655_p1 did not appear"
+    mkfs.ext4 -F -q -L $ecs4655_onie_label "$ecs4655_p1" || \
+        ecs4655_fail "Unable to format $ecs4655_p1"
+
+    ecs4655_make_ols
+    sgdisk -p "$ecs4655_disk" | sed -n '/^Number/,$p'
+}
+
+# Copy onie.itb to p1. The new file replaces the old one only after it
+# has been written and verified.
+install_onie_kernel()
+{
+    local dst tmp
+
+    [ -r ./$ecs4655_itb_name ] || ecs4655_fail "$ecs4655_itb_name is missing from the update image"
+
+    ecs4655_mnt=$(mktemp -d) || ecs4655_fail "Unable to create mount point"
+    mount -t ext4 "$ecs4655_p1" "$ecs4655_mnt" || ecs4655_fail "Unable to mount $ecs4655_p1"
+
+    mkdir -p "$ecs4655_mnt/$ecs4655_itb_dir" || ecs4655_fail "Unable to create /$ecs4655_itb_dir"
+    dst="$ecs4655_mnt/$ecs4655_itb_dir/$ecs4655_itb_name"
+    tmp="$dst.new"
+
+    echo "Updating ONIE image /$ecs4655_itb_dir/$ecs4655_itb_name on $ecs4655_p1 ..."
+    cp ./$ecs4655_itb_name "$tmp" || ecs4655_fail "Unable to copy $ecs4655_itb_name"
+    sync
+    cmp -s ./$ecs4655_itb_name "$tmp" || {
+        rm -f "$tmp"
+        ecs4655_fail "Verification of $tmp failed"
+    }
+    mv -f "$tmp" "$dst" || ecs4655_fail "Unable to rename $tmp"
+    sync
+
+    ecs4655_cleanup
+}
+
+# Accton U-Boot integration:
+#   onie_boot  load and start ONIE from p1 (SONiC's boot menu calls it)
+#   preboot    the Accton U-Boot has CONFIG_BOOTDELAY=-1, so bootcmd never
+#              runs by itself. Run it from preboot instead of the Accton
+#              "boota", whose check_partitions() would rewrite the GPT.
+#   bootcmd    "run onie_boot" until a NOS installs its own bootcmd.
+#   $1         "yes" to force bootcmd to "run onie_boot"
 update_uboot_env()
 {
-    echo ">>> update_uboot_env <<<"
-    (cat <<EOF
+    local set_bootcmd cur_bootcmd env_file
+
+    set_bootcmd=$1
+    if [ "$set_bootcmd" != "yes" ] ; then
+        cur_bootcmd=$(fw_printenv -n bootcmd 2>/dev/null)
+        case "$cur_bootcmd" in
+            *boot_next*|*onie_boot*) ;;
+            *) set_bootcmd=yes ;;
+        esac
+    fi
+
+    env_file=$(mktemp) || ecs4655_fail "Unable to create temp file"
+    cat > "$env_file" <<'EOF'
+onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
+preboot run set_console; run bootcmd
 onie_boot_reason
-onie_version $image_version
-onie_build_date $image_build_date
 EOF
-    ) | fw_setenv -f -s -
+    echo "onie_version $image_version" >> "$env_file"
+    echo "onie_build_date $image_build_date" >> "$env_file"
+    if [ "$set_bootcmd" = "yes" ] ; then
+        echo "bootcmd run onie_boot" >> "$env_file"
+    fi
+
+    echo "Updating U-Boot environment ..."
+    fw_setenv -f -s "$env_file" || {
+        rm -f "$env_file"
+        ecs4655_fail "Unable to update the U-Boot environment"
+    }
+    rm -f "$env_file"
+}
+
+# ECS4655 has no TLV EEPROM.
+update_syseeprom()
+{
+    return 0
 }
 
 install_image()
 {
-    # ECS4655: ONIE installation into eMMC / SPI NOR is not defined yet.
-    # Stage 1 boots ONIE over TFTP from U-Boot only.
-    echo "ERROR: ONIE self-install is not supported on ECS4655 yet" >&2
-    return 1
+    local layout new_disk
+
+    [ -b "$ecs4655_disk" ] || ecs4655_fail "$ecs4655_disk not found"
+    fw_printenv -n baudrate > /dev/null 2>&1 || \
+        ecs4655_fail "Unable to read the U-Boot environment. Check /etc/fw_env.config"
+
+    new_disk=no
+    layout=$(ecs4655_disk_layout)
+    echo "eMMC layout: $layout"
+    case "$layout" in
+        onie)
+            ;;
+        onie-no-ols)
+            ecs4655_make_ols
+            ;;
+        accton|empty)
+            ecs4655_partition_disk
+            new_disk=yes
+            ;;
+        *)
+            sgdisk -p "$ecs4655_disk" 2>/dev/null | sed -n '/^Number/,$p'
+            ecs4655_fail "Unknown eMMC layout. Not changing anything."
+            ;;
+    esac
+
+    install_onie_kernel
+    update_uboot_env $new_disk
+
+    echo "ONIE installed. Reboot to start the new ONIE."
+    return 0
 }

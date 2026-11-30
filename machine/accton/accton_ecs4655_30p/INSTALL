@@ -25,8 +25,9 @@ the Marvell SDK patch). ECS4655-specific changes:
   - sysinfo-platform: MAC address and serial number come from the Accton
     hwinfo (FS_HW_Info_T at SPI 0x300000). eth0 uses this MAC.
   - There is no TLV EEPROM, so onie-syseeprom does not work.
-  - ONIE self-install (install-platform), uninstall and the demo installer
-    do not write eMMC. The eMMC layout is prepared by hand (see below).
+  - installer/install-platform: the ONIE updater partitions the eMMC,
+    stores onie.itb on p1 and sets the U-Boot environment (see below).
+    ONIE uninstall and the demo installer do not write eMMC.
   - The U-Boot built by ONIE (tomcat_alleycat5) is NOT used. The board
     keeps the Accton U-Boot 2018.03_AC5. It is only built because the ONIE
     image rules require it.
@@ -51,55 +52,47 @@ ${console} is "console=ttyS0,115200" and ${mem_set} is "mem=3582M". Do not
 type bootargs by hand: a space after a comma splits it into two kernel
 arguments and the console stays silent after "Starting kernel".
 
-Install ONIE and SONiC (manual steps)
-=====================================
-
-Two parts are still manual. Both replace the Accton runtime on the board.
-
-  Manual 1: eMMC layout (ONIE install-platform does not do this yet)
-  Manual 2: U-Boot environment (the Accton U-Boot default env boots the
-            Accton runtime through "boota")
+Install ONIE and SONiC
+======================
 
 Target eMMC layout (GPT, /dev/mmcblk0):
 
-  p1  ext4 "ONIE-BOOT"         ONIE image /onie/onie.itb (Accton recovery
-                               partition, 256MB, reformatted)
-  p2  ext4 "ONIE-TIP-CA-CERT"  200MB, created by the SONiC installer
-  p3  ext4 "SONiC-OS"          rest of the disk, created by the SONiC
-                               installer
+  p1  ext4 "ONIE-BOOT"         256MB  ONIE image /onie/onie.itb
+  p2  ext4 "ONIE-TIP-CA-CERT"  200MB  TIP certificates, kept across NOS
+                                      installs
+  p3  "SONiC-OS"               rest   created by the SONiC installer
 
-Step 1 (Manual 1): boot ONIE over TFTP, then prepare p1 and free p2.
-This destroys the Accton recovery and agent partitions.
+Step 1: boot ONIE over TFTP (see above), then run the ONIE updater:
 
   ONIE:/ # onie-stop
-  ONIE:/ # mkfs.ext4 -F -L ONIE-BOOT /dev/mmcblk0p1
-  ONIE:/ # mkdir -p /mnt/p1 && mount -t ext4 /dev/mmcblk0p1 /mnt/p1
-  ONIE:/ # mkdir -p /mnt/p1/onie
-  ONIE:/ # tftp -g -r accton_ecs4655_30p-r0.itb -l /mnt/p1/onie/onie.itb <TFTP_IP>
-  ONIE:/ # sync; umount /mnt/p1
-  ONIE:/ # sgdisk -d 2 /dev/mmcblk0
-  ONIE:/ # partprobe /dev/mmcblk0
-  ONIE:/ # sgdisk -p /dev/mmcblk0
+  ONIE:/ # onie-self-update tftp://<TFTP_IP>/onie-updater-arm64-accton_ecs4655_30p-r0
 
-  The SONiC installer deletes p3..p9 and creates p2 (OLS) and p3 (SONiC).
-  It cannot create p2 while the Accton "agent" partition still uses it.
+The updater (installer/install-platform) checks the eMMC first:
 
-Step 2 (Manual 2): replace the Accton boot flow. "boota" must not run any
-more, because the Accton loader's check_partitions() rewrites the GPT back
-to the Accton layout and destroys SONiC.
+  eMMC content                         What the updater does
+  -----------------------------------  ------------------------------------
+  Accton layout (recovery/agent/       Waits 10 seconds (Ctrl-C aborts),
+  diag/ecos) or no partitions          then creates a new GPT with p1 and
+                                       p2. ERASES the Accton runtime and
+                                       its configuration.
+  p1 "ONIE-BOOT" and p2 OLS            Replaces /onie/onie.itb only. p2 and
+  (normal ONIE update)                 SONiC are not touched.
+  p1 "ONIE-BOOT" only                  Creates p2, then as above.
+  anything else                        Stops without writing anything.
 
-  ONIE:/ # cat > /tmp/env.txt <<'EOF'
-  onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
-  preboot run set_console; run bootcmd
-  EOF
-  ONIE:/ # fw_setenv -f -s /tmp/env.txt
-  ONIE:/ # fw_printenv preboot onie_boot
+It then writes the Accton U-Boot environment (SPI NOR mtd1):
 
-  - onie_boot is the command SONiC's boot menu calls ("Boot3: ONIE - run
-    onie_boot").
-  - preboot runs bootcmd because the Accton U-Boot has
-    CONFIG_BOOTDELAY=-1, so bootcmd never runs by itself. The SONiC
-    installer replaces bootcmd with its own boot menu.
+  onie_boot  load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs
+             ${console} ${mem_set} && bootm 0x210000000
+             (SONiC's boot menu calls "run onie_boot")
+  preboot    run set_console; run bootcmd
+             The Accton U-Boot has CONFIG_BOOTDELAY=-1, so bootcmd never
+             runs by itself. "boota" is no longer called, because its
+             check_partitions() rewrites the GPT to the Accton layout.
+  bootcmd    run onie_boot   (only when no NOS bootcmd is installed yet;
+             the SONiC installer replaces it with its boot menu)
+
+Step 2: reboot. The board boots ONIE from eMMC.
 
 Step 3: install SONiC. The image is about 1GB. TFTP is very slow for this
 size, so use HTTP or a USB stick:
@@ -110,6 +103,32 @@ size, so use HTTP or a USB stick:
   ONIE:/ # onie-nos-install /mnt/usb/<sonic-image>.bin
 
 The installer reboots into SONiC when it is done.
+
+Still manual
+============
+
+  - The Accton U-Boot in SPI NOR is not changed. Its compiled-in default
+    environment still boots the Accton runtime ("boota"). After
+    "env default -a" in U-Boot, run the ONIE updater again from a TFTP
+    booted ONIE.
+  - The Accton runtime cannot run on the ONIE eMMC layout. To go back,
+    restore the Accton GPT and runtime.
+
+Manual fallback (same result as the updater, without it):
+
+  ONIE:/ # mkfs.ext4 -F -L ONIE-BOOT /dev/mmcblk0p1
+  ONIE:/ # mount -t ext4 /dev/mmcblk0p1 /mnt/p1 && mkdir -p /mnt/p1/onie
+  ONIE:/ # tftp -g -r accton_ecs4655_30p-r0.itb -l /mnt/p1/onie/onie.itb <TFTP_IP>
+  ONIE:/ # sync; umount /mnt/p1
+  ONIE:/ # sgdisk -d 2 /dev/mmcblk0; partprobe /dev/mmcblk0
+  ONIE:/ # cat > /tmp/env.txt <<'EOF'
+  onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
+  preboot run set_console; run bootcmd
+  EOF
+  ONIE:/ # fw_setenv -f -s /tmp/env.txt
+
+  The SONiC installer then creates p2 and p3 (it deletes p3..p9 and
+  cannot create p2 while the Accton "agent" partition still uses it).
 
 Return to ONIE
 ==============
