@@ -5,4 +5,4 @@
 0005-Add-uboot-env_size-attribute.patch
 0006-Remove-unused-eth1-interface.patch
 0007-Modify-eMMC-setting-as-default-EVB.patch
-0008-ECS4155-SPI-NOR-partitions.patch
+0008-ECS4655-SPI-NOR-partitions.patch

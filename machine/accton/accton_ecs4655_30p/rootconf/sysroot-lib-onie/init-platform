@@ -21,7 +21,7 @@ init_arch()
 
     echo "Watchdog already disable ..."
 
-    # ECS4155 U-Boot env is in SPI NOR at 0x400000, size 64KB.
+    # ECS4655 U-Boot env is in SPI NOR at 0x400000, size 64KB.
     # ONIE DTB names it "uboot-env". The Accton DTB names the partition that
     # starts at 0x400000 "spi_flash_part1". Match the quoted label exactly so
     # "spi_flash_part1_rest" does not match.

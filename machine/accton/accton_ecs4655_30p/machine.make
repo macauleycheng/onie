@@ -1,4 +1,4 @@
-# Makefile fragment for Accton ECS4155
+# Makefile fragment for Accton ECS4655-30P
 
 VENDOR_VERSION = -V0.0.1
 ONIE_ARCH ?= armv8a

@@ -16,8 +16,8 @@ EOF
 
 install_image()
 {
-    # ECS4155: ONIE installation into eMMC / SPI NOR is not defined yet.
+    # ECS4655: ONIE installation into eMMC / SPI NOR is not defined yet.
     # Stage 1 boots ONIE over TFTP from U-Boot only.
-    echo "ERROR: ONIE self-install is not supported on ECS4155 yet" >&2
+    echo "ERROR: ONIE self-install is not supported on ECS4655 yet" >&2
     return 1
 }

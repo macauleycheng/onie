@@ -1,4 +1,4 @@
-# Makefile fragment for Accton ECS4155 Updater
+# Makefile fragment for Accton ECS4655-30P Updater
 MACHINE_IMAGE_COMPLETE_STAMP = $(STAMPDIR)/machine-image-complete
 
 PHONY += machine-image-complete

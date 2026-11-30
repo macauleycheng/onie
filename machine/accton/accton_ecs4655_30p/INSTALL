@@ -1,0 +1,118 @@
+=============================================
+ONIE on Accton ECS4655-30P (Marvell AC5X)
+=============================================
+
+ECS4655-30P is built from the Accton EC_VOB "ecs4155" project (board ID 1).
+ONIE platform name: arm64-accton_ecs4655_30p-r0. This matches the SONiC
+platform of the same name, so a SONiC image that supports ECS4655-30P
+installs without editing /etc/machine.conf.
+
+Verified on hardware: ONIE boots from U-Boot over TFTP and from eMMC, and
+installs and boots SONiC (Lite-1.10.0-rc1_202405_arm64_ols.bin).
+
+Based on machine/supermicro/supermicro_sse_g3748 (AC5X, Linux 5.4.74 with
+the Marvell SDK patch). ECS4655-specific changes:
+
+  - kernel/0008: SPI NOR partitions follow the Accton layout and mtd
+    numbering. Only mtd1 (uboot-env) is writable:
+      mtd0 0x000000 4MB    "U-Boot"   loader + hwinfo (0x300000), read-only
+      mtd1 0x400000 64KB   "uboot-env" U-Boot environment
+      mtd2 0x410000 2.9MB  "spi_flash_part1_rest", read-only
+      mtd3 0x700000 1MB    "spi_flash_part2", read-only
+    The SONiC installer writes the environment through /dev/mtd1.
+  - init-platform: disables the CPLD watchdog (i2c bus 0, addr 0x33, reg
+    0x40 = 0x30) and writes /etc/fw_env.config for uboot-env.
+  - sysinfo-platform: MAC address and serial number come from the Accton
+    hwinfo (FS_HW_Info_T at SPI 0x300000). eth0 uses this MAC.
+  - There is no TLV EEPROM, so onie-syseeprom does not work.
+  - ONIE self-install (install-platform), uninstall and the demo installer
+    do not write eMMC. The eMMC layout is prepared by hand (see below).
+  - The U-Boot built by ONIE (tomcat_alleycat5) is NOT used. The board
+    keeps the Accton U-Boot 2018.03_AC5. It is only built because the ONIE
+    image rules require it.
+
+Cross-Compiling ONIE
+====================
+
+  $ cd build-config
+  $ make -j4 MACHINEROOT=../machine/accton MACHINE=accton_ecs4655_30p all
+
+The ONIE FIT image is build/images/accton_ecs4655_30p-r0.itb.
+
+Boot ONIE over TFTP (no flash writes)
+=====================================
+
+  Marvell>> setenv ipaddr <DUT_IP>; setenv serverip <TFTP_IP>
+  Marvell>> tftpboot 0x210000000 accton_ecs4655_30p-r0.itb
+  Marvell>> setenv bootargs ${console} ${mem_set}
+  Marvell>> bootm 0x210000000
+
+${console} is "console=ttyS0,115200" and ${mem_set} is "mem=3582M". Do not
+type bootargs by hand: a space after a comma splits it into two kernel
+arguments and the console stays silent after "Starting kernel".
+
+Install ONIE and SONiC (manual steps)
+=====================================
+
+Two parts are still manual. Both replace the Accton runtime on the board.
+
+  Manual 1: eMMC layout (ONIE install-platform does not do this yet)
+  Manual 2: U-Boot environment (the Accton U-Boot default env boots the
+            Accton runtime through "boota")
+
+Target eMMC layout (GPT, /dev/mmcblk0):
+
+  p1  ext4 "ONIE-BOOT"         ONIE image /onie/onie.itb (Accton recovery
+                               partition, 256MB, reformatted)
+  p2  ext4 "ONIE-TIP-CA-CERT"  200MB, created by the SONiC installer
+  p3  ext4 "SONiC-OS"          rest of the disk, created by the SONiC
+                               installer
+
+Step 1 (Manual 1): boot ONIE over TFTP, then prepare p1 and free p2.
+This destroys the Accton recovery and agent partitions.
+
+  ONIE:/ # onie-stop
+  ONIE:/ # mkfs.ext4 -F -L ONIE-BOOT /dev/mmcblk0p1
+  ONIE:/ # mkdir -p /mnt/p1 && mount -t ext4 /dev/mmcblk0p1 /mnt/p1
+  ONIE:/ # mkdir -p /mnt/p1/onie
+  ONIE:/ # tftp -g -r accton_ecs4655_30p-r0.itb -l /mnt/p1/onie/onie.itb <TFTP_IP>
+  ONIE:/ # sync; umount /mnt/p1
+  ONIE:/ # sgdisk -d 2 /dev/mmcblk0
+  ONIE:/ # partprobe /dev/mmcblk0
+  ONIE:/ # sgdisk -p /dev/mmcblk0
+
+  The SONiC installer deletes p3..p9 and creates p2 (OLS) and p3 (SONiC).
+  It cannot create p2 while the Accton "agent" partition still uses it.
+
+Step 2 (Manual 2): replace the Accton boot flow. "boota" must not run any
+more, because the Accton loader's check_partitions() rewrites the GPT back
+to the Accton layout and destroys SONiC.
+
+  ONIE:/ # cat > /tmp/env.txt <<'EOF'
+  onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
+  preboot run set_console; run bootcmd
+  EOF
+  ONIE:/ # fw_setenv -f -s /tmp/env.txt
+  ONIE:/ # fw_printenv preboot onie_boot
+
+  - onie_boot is the command SONiC's boot menu calls ("Boot3: ONIE - run
+    onie_boot").
+  - preboot runs bootcmd because the Accton U-Boot has
+    CONFIG_BOOTDELAY=-1, so bootcmd never runs by itself. The SONiC
+    installer replaces bootcmd with its own boot menu.
+
+Step 3: install SONiC. The image is about 1GB. TFTP is very slow for this
+size, so use HTTP or a USB stick:
+
+  ONIE:/ # onie-nos-install http://<SERVER>:8080/<sonic-image>.bin
+  or
+  ONIE:/ # mount /dev/sda1 /mnt/usb
+  ONIE:/ # onie-nos-install /mnt/usb/<sonic-image>.bin
+
+The installer reboots into SONiC when it is done.
+
+Return to ONIE
+==============
+
+  From U-Boot:  run onie_boot
+  From SONiC:   sudo fw_setenv boot_once 'run onie_boot' && sudo reboot
