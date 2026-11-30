@@ -35,10 +35,59 @@ the Marvell SDK patch). ECS4655-specific changes:
 Cross-Compiling ONIE
 ====================
 
-  $ cd build-config
-  $ make -j4 MACHINEROOT=../machine/accton MACHINE=accton_ecs4655_30p all
+ONIE is built inside the Docker build environment in contrib/build-env
+(Debian 9 "stretch"). Building directly on a newer host distribution
+usually fails, because the ONIE toolchain (crosstool-NG) and packages
+need the older compiler and autotools from stretch. See also
+contrib/build-env/README.md.
 
-The ONIE FIT image is build/images/accton_ecs4655_30p-r0.itb.
+Step 1: get the source on the host. This machine is only on the
+accton_ecs4155 branch of the fork, so do not use the "clone-onie" script
+inside the container (it clones upstream ONIE, which does not have it).
+
+  user@host:~$ mkdir --mode=0777 -p ${HOME}/src
+  user@host:~$ git clone -b accton_ecs4155 https://github.com/macauleycheng/onie.git ${HOME}/src/onie
+  user@host:~$ chmod -R a+rwX ${HOME}/src/onie
+
+  The container runs as user "build", whose user ID does not match the
+  host user, so the source tree must be writable by everyone.
+
+Step 2: create the Docker image. Do this once, and again whenever
+contrib/build-env/Dockerfile changes:
+
+  user@host:~$ cd ${HOME}/src/onie/contrib/build-env
+  user@host:~/src/onie/contrib/build-env$ docker build -t onie-build-env .
+
+Step 3: create the container and open a shell in it. ${HOME}/src on the
+host is /home/build/src in the container:
+
+  user@host:~$ docker run -it -v ${HOME}/src:/home/build/src --name onie onie-build-env
+
+  Later, re-use the same container instead of creating a new one:
+
+  user@host:~$ docker start -ai onie
+
+  If the image was rebuilt in step 2, remove the old container first
+  ("docker rm onie") and run step 3 again.
+
+Step 4: build ONIE inside the container:
+
+  build@container:~$ cd src/onie/build-config
+  build@container:~/src/onie/build-config$ make -j4 MACHINEROOT=../machine/accton MACHINE=accton_ecs4655_30p all
+
+The first build takes 1 to 3 hours (toolchain, kernel and packages are
+downloaded and compiled). Later builds reuse build/ and are much faster;
+do not delete it between builds.
+
+The outputs are in ${HOME}/src/onie/build/images on the host:
+
+  accton_ecs4655_30p-r0.itb                  ONIE FIT image (kernel, initrd, DTB)
+  onie-updater-arm64-accton_ecs4655_30p-r0   ONIE updater (onie-self-update)
+  accton_ecs4655_30p-r0.u-boot               U-Boot from the template. NOT for
+                                             this board, do not flash it.
+
+To pick up new commits from the fork, run "git pull" in ${HOME}/src/onie
+on the host, then repeat step 4.
 
 Boot ONIE over TFTP (no flash writes)
 =====================================
