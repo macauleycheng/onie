@@ -198,9 +198,11 @@ install_onie_kernel()
 
 # Accton U-Boot integration:
 #   onie_boot  load and start ONIE from p1 (SONiC's boot menu calls it)
-#   preboot    the Accton U-Boot has CONFIG_BOOTDELAY=-1, so bootcmd never
-#              runs by itself. Run it from preboot instead of the Accton
+#   preboot    "run set_console" only. The Accton default preboot runs
 #              "boota", whose check_partitions() would rewrite the GPT.
+#   bootdelay  3 seconds, so a key press stops at the U-Boot prompt. The
+#              Accton U-Boot is built with CONFIG_BOOTDELAY=-1 (no autoboot
+#              countdown), but the "bootdelay" variable overrides it.
 #   bootcmd    "run onie_boot" until a NOS installs its own bootcmd.
 #   $1         "yes" to force bootcmd to "run onie_boot"
 update_uboot_env()
@@ -219,7 +221,8 @@ update_uboot_env()
     env_file=$(mktemp) || ecs4655_fail "Unable to create temp file"
     cat > "$env_file" <<'EOF'
 onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
-preboot run set_console; run bootcmd
+preboot run set_console
+bootdelay 3
 onie_boot_reason
 EOF
     echo "onie_version $image_version" >> "$env_file"

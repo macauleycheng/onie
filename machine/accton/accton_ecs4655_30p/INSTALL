@@ -85,10 +85,13 @@ It then writes the Accton U-Boot environment (SPI NOR mtd1):
   onie_boot  load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs
              ${console} ${mem_set} && bootm 0x210000000
              (SONiC's boot menu calls "run onie_boot")
-  preboot    run set_console; run bootcmd
-             The Accton U-Boot has CONFIG_BOOTDELAY=-1, so bootcmd never
-             runs by itself. "boota" is no longer called, because its
-             check_partitions() rewrites the GPT to the Accton layout.
+  preboot    run set_console
+             "boota" is no longer called, because its check_partitions()
+             rewrites the GPT to the Accton layout.
+  bootdelay  3
+             The Accton U-Boot is built with CONFIG_BOOTDELAY=-1. The
+             variable overrides it, so U-Boot shows "Hit any key to stop
+             autoboot" and then runs bootcmd.
   bootcmd    run onie_boot   (only when no NOS bootcmd is installed yet;
              the SONiC installer replaces it with its boot menu)
 
@@ -123,12 +126,23 @@ Manual fallback (same result as the updater, without it):
   ONIE:/ # sgdisk -d 2 /dev/mmcblk0; partprobe /dev/mmcblk0
   ONIE:/ # cat > /tmp/env.txt <<'EOF'
   onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
-  preboot run set_console; run bootcmd
+  preboot run set_console
+  bootdelay 3
   EOF
   ONIE:/ # fw_setenv -f -s /tmp/env.txt
 
   The SONiC installer then creates p2 and p3 (it deletes p3..p9 and
   cannot create p2 while the Accton "agent" partition still uses it).
+
+Stop at the U-Boot prompt
+=========================
+
+Press any key during "Hit any key to stop autoboot". If the board was set
+up with the older "preboot run set_console; run bootcmd" (no countdown),
+fix it once from SONiC or ONIE:
+
+  sudo fw_setenv bootdelay 3
+  sudo fw_setenv preboot 'run set_console'
 
 Return to ONIE
 ==============
