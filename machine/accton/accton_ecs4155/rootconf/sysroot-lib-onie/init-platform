@@ -21,8 +21,11 @@ init_arch()
 
     echo "Watchdog already disable ..."
 
-    # ECS4155 U-Boot env is in SPI NOR at 0x400000 (mtd1 offset 0), size 64KB
-    mtd=$(grep -E 'spi_flash_part1|uboot-env' /proc/mtd | head -1 | sed -e 's/:.*$//')
+    # ECS4155 U-Boot env is in SPI NOR at 0x400000, size 64KB.
+    # ONIE DTB names it "uboot-env". The Accton DTB names the partition that
+    # starts at 0x400000 "spi_flash_part1". Match the quoted label exactly so
+    # "spi_flash_part1_rest" does not match.
+    mtd=$(grep -E '"(uboot-env|spi_flash_part1)"' /proc/mtd | head -1 | sed -e 's/:.*$//')
     [ -c "/dev/$mtd" ] || {
         log_failure_msg "Unable to find u-boot environment mtd device: /dev/$mtd"
         return 1
