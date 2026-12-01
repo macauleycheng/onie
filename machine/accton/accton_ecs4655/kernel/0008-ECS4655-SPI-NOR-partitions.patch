@@ -16,7 +16,7 @@ diff --git a/arch/arm64/boot/dts/marvell/ac5x_4G_db.dts b/arch/arm64/boot/dts/ma
  
  / {
 -	model = "WNC Marvell AC5X 4G G3748 board";
-+	model = "Accton ECS4655-30P board";
++	model = "Accton ECS4655 board";
 +};
 +
 +/*

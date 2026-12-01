@@ -1,4 +1,4 @@
-# Makefile fragment for Accton ECS4655-30P
+# Makefile fragment for Accton ECS4655
 
 VENDOR_VERSION = -V0.0.1
 ONIE_ARCH ?= armv8a
@@ -13,7 +13,7 @@ FIRMWARE_UPDATE_ENABLE = no
 
 UBOOT_ENABLE ?= yes
 
-UBOOT_MACHINE = accton_ecs4655_30p
+UBOOT_MACHINE = accton_ecs4655
 
 KERNEL_DTB = marvell/ac5x_4G_db.dtb
 KERNEL_DTB_PATH = dts/$(KERNEL_DTB)

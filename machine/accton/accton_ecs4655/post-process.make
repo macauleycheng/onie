@@ -1,4 +1,4 @@
-# Makefile fragment for Accton ECS4655-30P Updater
+# Makefile fragment for Accton ECS4655 Updater
 MACHINE_IMAGE_COMPLETE_STAMP = $(STAMPDIR)/machine-image-complete
 
 # SPI NOR loader image with the ONIE U-Boot as BL33.
@@ -7,7 +7,7 @@ MACHINE_IMAGE_COMPLETE_STAMP = $(STAMPDIR)/machine-image-complete
 # Accton loader build (make_onie_loader_kit in the EC_VOB ecs4155 project).
 # The kit holds mv_ddr, ATF BL1/BL2/BL31 and the Marvell TIM tool, which are
 # not part of ONIE. Example:
-#   make MACHINEROOT=../machine/accton MACHINE=accton_ecs4655_30p \
+#   make MACHINEROOT=../machine/accton MACHINE=accton_ecs4655 \
 #        ECS4655_LOADER_KIT=/home/build/src/ecs4655-loader-kit all
 ECS4655_SPI_LOADER	 = $(IMAGEDIR)/$(MACHINE_PREFIX)-spi-loader.bin
 ECS4655_SPI_LOADER_STAMP = $(STAMPDIR)/ecs4655-spi-loader

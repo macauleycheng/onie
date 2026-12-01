@@ -1,4 +1,4 @@
-# Accton ECS4655-30P platform sysinfo
+# Accton ECS4655 platform sysinfo
 #
 # ECS4655 has no TLV EEPROM. The MAC address and serial number are kept by
 # the Accton loader in SPI NOR at 0x300000 ("hwinfo"), inside the read-only

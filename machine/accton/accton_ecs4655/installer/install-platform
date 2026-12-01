@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Accton ECS4655-30P ONIE installer, overrides installer/u-boot-arch/install-arch.
+# Accton ECS4655 ONIE installer, overrides installer/u-boot-arch/install-arch.
 #
 # ECS4655 keeps the Accton U-Boot in SPI NOR. ONIE lives as a FIT image file
 # on eMMC partition 1 and is started by the U-Boot "onie_boot" command.
@@ -222,7 +222,7 @@ update_uboot_env()
     env_file=$(mktemp) || ecs4655_fail "Unable to create temp file"
     case "$(fw_printenv -n onie_bootcmd 2>/dev/null)" in
         */onie/onie.itb*)
-            # ONIE U-Boot (accton_ecs4655_30p): onie_bootcmd already loads
+            # ONIE U-Boot (accton_ecs4655): onie_bootcmd already loads
             # the image from eMMC. Keep its onie_boot alias and drop the
             # Accton preboot.
             echo "U-Boot: ONIE"

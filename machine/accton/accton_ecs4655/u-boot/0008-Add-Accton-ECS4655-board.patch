@@ -1,34 +1,36 @@
-From a5f79a863162dae219205ee6142163bc4b7ff2cc Mon Sep 17 00:00:00 2001
+From 3e14681025ea22e3ec54658ae3eb9b326fdb11a6 Mon Sep 17 00:00:00 2001
 From: Macauley_cheng <macauley_cheng@accton.com>
 Date: Mon, 30 Nov 2026 08:49:47 +0000
-Subject: [PATCH 2/2] Add Accton ECS4655-30P board
+Subject: [PATCH 2/2] Add Accton ECS4655 boards (30T, 30P, 54T, 54P)
 
 - device tree from the Accton ECS4655 loader (UART 328MHz, 8-bit HS200
   eMMC, neta0 + 88E1510 on MDIO 0)
-- CONFIG_ACCTON_ECS4655 selects include/configs/accton_ecs4655_30p.h
+- CONFIG_ACCTON_ECS4655 selects include/configs/accton_ecs4655.h and
+  BOARD_LATE_INIT
 - ONIE environment: onie_bootcmd loads /onie/onie.itb from eMMC
   partition 1; onie_boot alias for the SONiC boot menu
 - board code: PCA9545 mux, CPLD boot timer stop, ethaddr and serial#
-  from the Accton hwinfo in SPI NOR (no TLV EEPROM)
+  from the Accton hwinfo in SPI NOR (no TLV EEPROM), onie_machine and
+  onie_platform from the hwinfo board ID
 ---
  arch/arm/dts/Makefile                         |    3 +-
- arch/arm/dts/accton-ecs4655-30p.dts           |  254 ++++
- arch/arm/mach-mvebu/Kconfig                   |    9 +
+ arch/arm/dts/accton-ecs4655.dts               |  255 ++++
+ arch/arm/mach-mvebu/Kconfig                   |   11 +
  board/Marvell/mvebu_alleycat-5/Makefile       |    2 +-
- .../Marvell/mvebu_alleycat-5/accton_ecs4655.c |  137 ++
+ .../Marvell/mvebu_alleycat-5/accton_ecs4655.c |  191 +++
  .../Marvell/mvebu_alleycat-5/accton_ecs4655.h |   17 +
  board/Marvell/mvebu_alleycat-5/board.c        |    5 +
- configs/accton_ecs4655_30p_defconfig          | 1257 +++++++++++++++++
- include/configs/accton_ecs4655_30p.h          |   77 +
- 9 files changed, 1759 insertions(+), 2 deletions(-)
- create mode 100755 arch/arm/dts/accton-ecs4655-30p.dts
+ configs/accton_ecs4655_defconfig              | 1257 +++++++++++++++++
+ include/configs/accton_ecs4655.h              |   80 ++
+ 9 files changed, 1819 insertions(+), 2 deletions(-)
+ create mode 100755 arch/arm/dts/accton-ecs4655.dts
  create mode 100644 board/Marvell/mvebu_alleycat-5/accton_ecs4655.c
  create mode 100644 board/Marvell/mvebu_alleycat-5/accton_ecs4655.h
- create mode 100644 configs/accton_ecs4655_30p_defconfig
- create mode 100644 include/configs/accton_ecs4655_30p.h
+ create mode 100644 configs/accton_ecs4655_defconfig
+ create mode 100644 include/configs/accton_ecs4655.h
 
 diff --git a/arch/arm/dts/Makefile b/arch/arm/dts/Makefile
-index cab63c6..bb831f3 100644
+index cab63c6..7609d1f 100644
 --- a/arch/arm/dts/Makefile
 +++ b/arch/arm/dts/Makefile
 @@ -87,7 +87,8 @@ dtb-$(CONFIG_TEGRA) += tegra20-harmony.dtb \
@@ -37,19 +39,20 @@ index cab63c6..bb831f3 100644
  dtb-$(CONFIG_ARCH_MVEBU) +=			\
 -	alleycat-5-tomcat.dtb
 +	alleycat-5-tomcat.dtb \
-+	accton-ecs4655-30p.dtb
++	accton-ecs4655.dtb
  #	alleycat-5-rd.dtb                       \
  #	armada-3720-db.dtb			\
  #	armada-3720-ddr3-db-v2-B.dtb		\
-diff --git a/arch/arm/dts/accton-ecs4655-30p.dts b/arch/arm/dts/accton-ecs4655-30p.dts
+diff --git a/arch/arm/dts/accton-ecs4655.dts b/arch/arm/dts/accton-ecs4655.dts
 new file mode 100755
-index 0000000..6717d58
+index 0000000..321ccfd
 --- /dev/null
-+++ b/arch/arm/dts/accton-ecs4655-30p.dts
-@@ -0,0 +1,254 @@
++++ b/arch/arm/dts/accton-ecs4655.dts
+@@ -0,0 +1,255 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
-+ * Accton ECS4655-30P (Marvell AC5X, 98DX35xx)
++ * Accton ECS4655 family: 30T, 30P, 54T, 54P (Marvell AC5X, 98DX35xx)
++ * The models share the CPU subsystem used by U-Boot.
 + *
 + * Based on the Accton EC_VOB U-Boot device tree for this board
 + * (ecs4155_ac5x.dts). Main differences from the AC5X DB / WNC tomcat
@@ -63,7 +66,7 @@ index 0000000..6717d58
 +	compatible = "marvell,armada7040";
 +	#address-cells = <0x2>;
 +	#size-cells = <0x2>;
-+	model = "Accton ECS4655-30P";
++	model = "Accton ECS4655";
 +
 +	aliases {
 +		serial0 = "/config-space/serial@2000";
@@ -302,29 +305,31 @@ index 0000000..6717d58
 +};
 +
 diff --git a/arch/arm/mach-mvebu/Kconfig b/arch/arm/mach-mvebu/Kconfig
-index f2759b6..3760314 100644
+index f2759b6..d07e3ec 100644
 --- a/arch/arm/mach-mvebu/Kconfig
 +++ b/arch/arm/mach-mvebu/Kconfig
-@@ -153,6 +153,14 @@ config SYS_BOARD
+@@ -153,6 +153,16 @@ config SYS_BOARD
          default "maxbcm" if TARGET_MAXBCM
          default "theadorable" if TARGET_THEADORABLE
  
 +config ACCTON_ECS4655
-+        bool "Accton ECS4655 board (AlleyCat 5X)"
++        bool "Accton ECS4655 boards (AlleyCat 5X)"
 +        depends on TARGET_MVEBU_ALLEYCAT5
++        select BOARD_LATE_INIT
 +        help
-+          Board support for the Accton ECS4655-30P: CPLD boot timer, I2C
-+          mux and MAC address / serial number from the Accton hwinfo in
-+          SPI NOR. Uses include/configs/accton_ecs4655_30p.h.
++          Board support for the Accton ECS4655 family (30T, 30P, 54T, 54P):
++          CPLD boot timer, I2C mux, MAC address, serial number and board
++          ID from the Accton hwinfo in SPI NOR. Uses
++          include/configs/accton_ecs4655.h.
 +
  config SYS_CONFIG_NAME
          default "clearfog" if TARGET_CLEARFOG
          default "mvebu_armada-37xx" if TARGET_MVEBU_ARMADA_37XX
-@@ -160,6 +168,7 @@ config SYS_CONFIG_NAME
+@@ -160,6 +170,7 @@ config SYS_CONFIG_NAME
          default "db-88f6820-gp" if TARGET_DB_88F6820_GP
          default "db-88f6820-amc" if TARGET_DB_88F6820_AMC
          default "mvebu_armada-8k" if TARGET_MVEBU_ARMADA_8K
-+        default "accton_ecs4655_30p" if ACCTON_ECS4655
++        default "accton_ecs4655" if ACCTON_ECS4655
          default "mvebu_alleycat-5" if TARGET_MVEBU_ALLEYCAT5
          default "octeontx2_cn913x" if TARGET_OCTEONTX2_CN913x
          default "db-mv784mp-gp" if TARGET_DB_MV784MP_GP
@@ -340,13 +345,13 @@ index ed39738..ea5e13c 100644
 +obj-y	:= board.o accton_ecs4655.o
 diff --git a/board/Marvell/mvebu_alleycat-5/accton_ecs4655.c b/board/Marvell/mvebu_alleycat-5/accton_ecs4655.c
 new file mode 100644
-index 0000000..dc8e7bf
+index 0000000..63c4824
 --- /dev/null
 +++ b/board/Marvell/mvebu_alleycat-5/accton_ecs4655.c
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,191 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
-+ * Accton ECS4655-30P board support
++ * Accton ECS4655 family board support (30T, 30P, 54T, 54P)
 + *
 + * - Select the PCA9545 I2C mux channel and report the boot flash, as the
 + *   Accton loader does.
@@ -354,6 +359,8 @@ index 0000000..dc8e7bf
 + *   come up, the CPLD times out and boots from the other SPI flash.
 + * - Set ethaddr and serial# from the Accton hwinfo block in SPI NOR. The
 + *   board has no TLV EEPROM.
++ * - Set onie_machine / onie_platform from the hwinfo board ID, so one
++ *   image serves all models.
 + */
 +
 +#include <common.h>
@@ -376,16 +383,29 @@ index 0000000..dc8e7bf
 +#define ECS4655_CPLD_BOOT_TIMER_OFF	0x30
 +
 +/*
-+ * Accton FS_HW_Info_T in SPI NOR. Only the first two fields are used:
++ * Accton FS_HW_Info_T in SPI NOR (packed; "unsigned long" fields are 8
++ * bytes because the Accton loader is built for aarch64):
 + *   0x00  6 bytes  MAC address
 + *   0x06 22 bytes  serial number, NUL-terminated
++ *   0x72  8 bytes  board ID, little endian
 + */
 +#define ECS4655_HWINFO_OFFSET		0x300000
 +#define ECS4655_HWINFO_MAC_OFF		0x00
 +#define ECS4655_HWINFO_SERIAL_OFF	0x06
 +#define ECS4655_HWINFO_SERIAL_LEN	22
-+#define ECS4655_HWINFO_READ_LEN		(ECS4655_HWINFO_SERIAL_OFF + \
-+					 ECS4655_HWINFO_SERIAL_LEN)
++#define ECS4655_HWINFO_BOARD_ID_OFF	0x72
++#define ECS4655_HWINFO_READ_LEN		(ECS4655_HWINFO_BOARD_ID_OFF + 8)
++
++/* Board IDs, from EC_VOB sysinclude/oem/ecs4155/sys_adpt.h */
++static const struct {
++	u32 board_id;
++	const char *machine;	/* ONIE machine, e.g. accton_ecs4655_30p */
++} ecs4655_models[] = {
++	{ 0, "accton_ecs4655_30t" },
++	{ 1, "accton_ecs4655_30p" },
++	{ 4, "accton_ecs4655_54t" },
++	{ 5, "accton_ecs4655_54p" },
++};
 +
 +static int ecs4655_i2c_write(uint chip, uint reg, u8 val)
 +{
@@ -429,6 +449,43 @@ index 0000000..dc8e7bf
 +	       (flash == 0x01) ? "Secondary" : "Primary");
 +}
 +
++/*
++ * Set the ONIE machine and platform names for this board ID. Unknown IDs
++ * keep the build defaults (accton_ecs4655) and print a warning.
++ */
++static void ecs4655_set_platform_env(const u8 *id_le)
++{
++	char platform[64];
++	u64 board_id = 0;
++	const char *machine = NULL;
++	int i;
++
++	for (i = 7; i >= 0; i--)
++		board_id = (board_id << 8) | id_le[i];
++
++	for (i = 0; i < ARRAY_SIZE(ecs4655_models); i++) {
++		if (ecs4655_models[i].board_id == board_id) {
++			machine = ecs4655_models[i].machine;
++			break;
++		}
++	}
++	if (!machine) {
++		printf("ECS4655: unknown board ID %llu in hwinfo\n",
++		       (unsigned long long)board_id);
++		return;
++	}
++
++	snprintf(platform, sizeof(platform), "arm64-%s-r0", machine);
++	printf("Board: %s (board ID %llu)\n", machine,
++	       (unsigned long long)board_id);
++	env_set("onie_machine", machine);
++	env_set("platform", machine);
++	env_set("onie_platform", platform);
++	env_set("dhcp_vendor-class-identifier", platform);
++	snprintf(platform, sizeof(platform), "arm64-%s-r0_uboot", machine);
++	env_set("dhcp_user-class", platform);
++}
++
 +static void ecs4655_set_hwinfo_env(void)
 +{
 +	struct spi_flash *flash;
@@ -469,6 +526,8 @@ index 0000000..dc8e7bf
 +	serial[n] = '\0';
 +	if (n > 0)
 +		env_set("serial#", serial);
++
++	ecs4655_set_platform_env(&buf[ECS4655_HWINFO_BOARD_ID_OFF]);
 +}
 +
 +void ecs4655_board_late_init(void)
@@ -483,17 +542,17 @@ index 0000000..dc8e7bf
 +#endif /* CONFIG_ACCTON_ECS4655 */
 diff --git a/board/Marvell/mvebu_alleycat-5/accton_ecs4655.h b/board/Marvell/mvebu_alleycat-5/accton_ecs4655.h
 new file mode 100644
-index 0000000..8e6a49c
+index 0000000..b025633
 --- /dev/null
 +++ b/board/Marvell/mvebu_alleycat-5/accton_ecs4655.h
 @@ -0,0 +1,17 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
-+ * Accton ECS4655-30P board hooks, called from board.c
++ * Accton ECS4655 board hooks, called from board.c
 + */
 +
-+#ifndef __ACCTON_ECS4655_H
-+#define __ACCTON_ECS4655_H
++#ifndef __BOARD_ACCTON_ECS4655_H
++#define __BOARD_ACCTON_ECS4655_H
 +
 +#ifdef CONFIG_ACCTON_ECS4655
 +void ecs4655_board_init(void);
@@ -503,7 +562,7 @@ index 0000000..8e6a49c
 +static inline void ecs4655_board_late_init(void) {}
 +#endif
 +
-+#endif /* __ACCTON_ECS4655_H */
++#endif /* __BOARD_ACCTON_ECS4655_H */
 diff --git a/board/Marvell/mvebu_alleycat-5/board.c b/board/Marvell/mvebu_alleycat-5/board.c
 index 7a0791b..46838f3 100644
 --- a/board/Marvell/mvebu_alleycat-5/board.c
@@ -534,11 +593,11 @@ index 7a0791b..46838f3 100644
      /* Pre-configure the USB ports (overcurrent, VBus) */
  
      /* Adjust the USB 2.0 port TX output driver amplitude
-diff --git a/configs/accton_ecs4655_30p_defconfig b/configs/accton_ecs4655_30p_defconfig
+diff --git a/configs/accton_ecs4655_defconfig b/configs/accton_ecs4655_defconfig
 new file mode 100644
-index 0000000..c3dfd86
+index 0000000..6e1bcb0
 --- /dev/null
-+++ b/configs/accton_ecs4655_30p_defconfig
++++ b/configs/accton_ecs4655_defconfig
 @@ -0,0 +1,1257 @@
 +#
 +# Automatically generated file; DO NOT EDIT.
@@ -563,7 +622,7 @@ index 0000000..c3dfd86
 +CONFIG_SYS_SOC="mvebu"
 +CONFIG_SYS_VENDOR="Marvell"
 +CONFIG_SYS_BOARD="mvebu_alleycat-5"
-+CONFIG_SYS_CONFIG_NAME="accton_ecs4655_30p"
++CONFIG_SYS_CONFIG_NAME="accton_ecs4655"
 +CONFIG_ACCTON_ECS4655=y
 +
 +#
@@ -718,7 +777,7 @@ index 0000000..c3dfd86
 +#
 +# ARM debug
 +#
-+CONFIG_DEFAULT_DEVICE_TREE="accton-ecs4655-30p"
++CONFIG_DEFAULT_DEVICE_TREE="accton-ecs4655"
 +CONFIG_SMBIOS_PRODUCT_NAME=""
 +CONFIG_DEBUG_UART=y
 +# CONFIG_AHCI is not set
@@ -1797,29 +1856,32 @@ index 0000000..c3dfd86
 +CONFIG_EFI_LOADER=y
 +# CONFIG_EFI_LOADER_BOUNCE_BUFFER is not set
 +# CONFIG_UNIT_TEST is not set
-diff --git a/include/configs/accton_ecs4655_30p.h b/include/configs/accton_ecs4655_30p.h
+diff --git a/include/configs/accton_ecs4655.h b/include/configs/accton_ecs4655.h
 new file mode 100644
-index 0000000..5528829
+index 0000000..a7d9567
 --- /dev/null
-+++ b/include/configs/accton_ecs4655_30p.h
-@@ -0,0 +1,77 @@
++++ b/include/configs/accton_ecs4655.h
+@@ -0,0 +1,80 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
-+ * Accton ECS4655-30P (Marvell AC5X) ONIE U-Boot configuration
++ * Accton ECS4655 family (Marvell AC5X) ONIE U-Boot configuration
++ *
++ * One U-Boot for ECS4655-30T, -30P, -54T and -54P. board_late_init()
++ * reads the board ID from hwinfo and sets onie_platform / onie_machine.
 + *
 + * Hardware notes:
 + *   - DRAM starts at 0x200000000. The size comes from the DDR firmware.
 + *   - SPI NOR (8MB, mx25l6405d) on spi0:
 + *       0x000000  loader (TIM, mv_ddr, ATF, this U-Boot)
-+ *       0x300000  Accton hwinfo (MAC address, serial number)
++ *       0x300000  Accton hwinfo (MAC address, serial number, board ID)
 + *       0x400000  U-Boot environment, 64KB
 + *   - The CPLD (i2c bus 0, 0x33) selects the boot flash and has a boot
 + *     timeout. board_late_init() stops the timeout (reg 0x40 = 0x30).
 + *   - eMMC partition 1 (ext4 "ONIE-BOOT") holds /onie/onie.itb.
 + */
 +
-+#ifndef __ACCTON_ECS4655_30P_H
-+#define __ACCTON_ECS4655_30P_H
++#ifndef __ACCTON_ECS4655_H
++#define __ACCTON_ECS4655_H
 +
 +#include "mvebu_alleycat-5.h"
 +#include "onie_common_config.h"
@@ -1879,7 +1941,7 @@ index 0000000..5528829
 + * "run check_boot_reason; run nos_bootcmd; run onie_bootcmd"
 + */
 +
-+#endif /* __ACCTON_ECS4655_30P_H */
++#endif /* __ACCTON_ECS4655_H */
 -- 
 2.43.0
 

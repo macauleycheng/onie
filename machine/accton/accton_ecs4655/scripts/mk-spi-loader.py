@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
 #
-# Build the Accton ECS4655-30P SPI NOR loader image with the ONIE U-Boot.
+# Build the Accton ECS4655 SPI NOR loader image with the ONIE U-Boot.
 #
 # The AC5X boot ROM reads this layout from SPI NOR offset 0:
 #
@@ -184,7 +184,7 @@ def build(kit, work, bl33):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Build the ECS4655-30P SPI loader image")
+        description="Build the ECS4655 SPI loader image")
     parser.add_argument("--kit", required=True, help="loader kit directory")
     parser.add_argument("--bl33", required=True,
                         help="U-Boot image (u-boot-dtb.bin) to use as BL33")
