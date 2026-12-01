@@ -176,17 +176,51 @@ AC5X SoC updates (u-boot/0007) and this board (u-boot/0008):
     onie_bootcmd loads /onie/onie.itb from eMMC p1, onie_boot alias,
     bootdelay 3
 
-It is BL33 only. The SPI image also needs mv_ddr, ATF (BL1, FIP) and the
-TIM header. Those come from the Accton loader build, which packages an
-external BL33 when EXT_BL33 is set (A55_Bootloader_Build.sh in the
-EC_VOB tree, src/prom/loader/u-boot-2018.03_AC5):
+WARNING: accton_ecs4655_30p-r0.u-boot is BL33 only. Writing it to SPI
+flash makes the board unbootable (the boot ROM finds no TIM at offset 0).
+Only write accton_ecs4655_30p-r0-spi-loader.bin (see below).
 
-  $ export EXT_BL33=/path/to/accton_ecs4655_30p-r0.u-boot
-  $ ./A55_Bootloader_Build.sh ecs4155 <version>
-  -> bin_files/ac5-bootloader-image-ecs4155_simba_v1.0-ext-bl33-spi.bin
+SPI loader image
+----------------
 
-  The script deletes bin_files/*.bin first. Copy the Accton loader image
-  out of bin_files before running it.
+The AC5X boot ROM reads this layout from SPI NOR offset 0:
+
+  0x000000  TIM header (non-trusted, csum32 of the three images)
+  0x002000  ddr_init.bin  (mv_ddr)
+  0x030000  bl1.bin       (ATF BL1)
+  0x040000  fip.bin       (ATF FIP: BL2, BL31, BL33 = U-Boot)
+
+ONIE builds only BL33. ddr_init, BL1, BL2, BL31 and the Marvell TIM tool
+come from a loader kit exported from the Accton loader build. mv_ddr and
+the TIM tool are under Marvell licenses, so the kit is not in this
+repository. Keep it on internal build machines only.
+
+Step A: export the kit, in the EC_VOB tree after make_loader:
+
+  $ cd EC_VOB/project_build_environment/ecs4155
+  $ ./make_onie_loader_kit ~/src/ecs4655-loader-kit
+  -> ~/src/ecs4655-loader-kit/ and ~/src/ecs4655-loader-kit.tar.gz
+
+  The script checks that ddr_init, BL1, BL2, BL31 and the Accton U-Boot
+  match the Accton loader image of the same build, and stores sha256
+  sums in MANIFEST.
+
+Step B: build ONIE with the kit. The kit must be visible in the container,
+for example under ${HOME}/src:
+
+  build@container:~/src/onie/build-config$ make -j4 MACHINEROOT=../machine/accton \
+      MACHINE=accton_ecs4655_30p ECS4655_LOADER_KIT=/home/build/src/ecs4655-loader-kit all
+
+  -> build/images/accton_ecs4655_30p-r0-spi-loader.bin
+
+  scripts/mk-spi-loader.py checks the kit MANIFEST, then rebuilds the
+  Accton reference image from the kit and stops unless it is
+  byte-identical. Only then does it build the image with the ONIE U-Boot.
+  The TIM tool needs python3-cryptography (contrib/build-env/Dockerfile;
+  rebuild the Docker image after pulling this change).
+
+  Without ECS4655_LOADER_KIT the build prints a note and makes no SPI
+  loader image.
 
 Step 1: test in RAM (no flash writes). The running Accton U-Boot has
 relocated itself to the top of DRAM, so 0x200000000 (the ONIE U-Boot
@@ -214,7 +248,7 @@ saveenv and do not reset while the secondary flash is selected.
   Marvell>> i2c md 0x33 0x0e 1                    # must be 02
   Marvell>> sf probe 0
   Marvell>> sf update 0x210000000 0 0x800000       # clone: hwinfo + env
-  Marvell>> tftpboot 0x220000000 ac5-bootloader-image-ecs4155_simba_v1.0-ext-bl33-spi.bin
+  Marvell>> tftpboot 0x220000000 accton_ecs4655_30p-r0-spi-loader.bin
   Marvell>> sf update 0x220000000 0 $filesize      # new loader
   Marvell>> i2c mw 0x33 0x0e <original value>
   Marvell>> sf probe 0
