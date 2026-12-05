@@ -1,0 +1,52 @@
+# Accton ECS4655 family: pick the ONIE machine at run time.
+#
+# One ONIE image serves ECS4655-30T, -30P, -54T and -54P. The model comes
+# from the board ID in the Accton hwinfo (SPI NOR 0x300000, inside the
+# read-only "U-Boot" partition). FS_HW_Info_T is packed and built for
+# aarch64, so board_id is an 8-byte little endian value at offset 0x72.
+#
+# Board IDs (EC_VOB sysinclude/oem/ecs4155/sys_adpt.h):
+#   0 ECS4655-30T   1 ECS4655-30P   4 ECS4655-54T   5 ECS4655-54P
+#
+# The resulting onie_platform (for example arm64-accton_ecs4655_30p-r0) is
+# the SONiC platform name. Unknown IDs keep the build machine name.
+
+ECS4655_HWINFO_BOARD_ID=$((0x300000 + 0x72))
+
+# Print the board ID, or nothing if it cannot be read.
+ecs4655_board_id()
+{
+    local mtd hex b0 b1 b2 b3 b4 b5 b6 b7
+    mtd=$(grep '"U-Boot"' /proc/mtd | sed -e 's/:.*$//')
+    [ -n "$mtd" ] && [ -c "/dev/$mtd" ] || return 1
+    hex=$(hexdump -s $ECS4655_HWINFO_BOARD_ID -n 8 -e '8/1 "%02x "' "/dev/$mtd" 2>/dev/null)
+    set -- $hex
+    [ $# -eq 8 ] || return 1
+    b0=$1; b1=$2; b2=$3; b3=$4; b4=$5; b5=$6; b6=$7; b7=$8
+    # Board IDs are small; anything with the upper bytes set is not valid
+    # (erased flash reads as ff)
+    [ "$b4$b5$b6$b7" = "00000000" ] || return 1
+    echo $(( 0x$b3$b2$b1$b0 ))
+}
+
+gen_live_config()
+{
+    local id machine
+    . /etc/machine-build.conf
+
+    id=$(ecs4655_board_id) || id=
+    case "$id" in
+        0) machine=accton_ecs4655_30t ;;
+        1) machine=accton_ecs4655_30p ;;
+        4) machine=accton_ecs4655_54t ;;
+        5) machine=accton_ecs4655_54p ;;
+        *)
+            echo "WARNING: unknown ECS4655 board ID '$id' in hwinfo, using $onie_build_machine" > /dev/console
+            return 0
+            ;;
+    esac
+    cat <<EOF
+onie_machine=$machine
+onie_platform=${onie_arch}-${machine}-r${onie_machine_rev}
+EOF
+}

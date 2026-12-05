@@ -1,0 +1,326 @@
+==========================================================
+ONIE on Accton ECS4655-30T / -30P / -54T / -54P (Marvell AC5X)
+==========================================================
+
+The ECS4655 models are built from the Accton EC_VOB "ecs4155" project and
+share the CPU subsystem (AC5X, eMMC, SPI NOR, management port, CPLD). One
+ONIE build (machine accton_ecs4655) serves all of them. The model is read
+at boot from the board ID in the Accton hwinfo (SPI NOR 0x300072):
+
+  board ID  model         onie_platform (= SONiC platform)
+  --------  ------------  -------------------------------
+  0         ECS4655-30T   arm64-accton_ecs4655_30t-r0
+  1         ECS4655-30P   arm64-accton_ecs4655_30p-r0
+  4         ECS4655-54T   arm64-accton_ecs4655_54t-r0
+  5         ECS4655-54P   arm64-accton_ecs4655_54p-r0
+
+ONIE does this in rootconf/sysroot-lib-onie/gen-config-platform, the ONIE
+U-Boot in board_late_init(). Other IDs (2, 3, 6, 7 are ECS4155 models)
+keep the build name arm64-accton_ecs4655-r0 and print a warning.
+
+Verified on hardware: ECS4655-30P (ONIE from TFTP and eMMC, SONiC install
+and boot with Lite-1.10.0-rc1_202405_arm64_ols.bin). 30T, 54T and 54P are
+not verified yet. The Lite SONiC image lists 30T and 30P only; for 54T/54P
+the SONiC installer asks whether to install on an unlisted platform.
+
+Earlier builds were named accton_ecs4655_30p. onie-self-update refuses an
+updater with a different build machine name, so the first time boot the
+new ONIE over TFTP and run the updater from it.
+
+Based on machine/supermicro/supermicro_sse_g3748 (AC5X, Linux 5.4.74 with
+the Marvell SDK patch). ECS4655-specific changes:
+
+  - kernel/0008: SPI NOR partitions follow the Accton layout and mtd
+    numbering. Only mtd1 (uboot-env) is writable:
+      mtd0 0x000000 4MB    "U-Boot"   loader + hwinfo (0x300000), read-only
+      mtd1 0x400000 64KB   "uboot-env" U-Boot environment
+      mtd2 0x410000 2.9MB  "spi_flash_part1_rest", read-only
+      mtd3 0x700000 1MB    "spi_flash_part2", read-only
+    The SONiC installer writes the environment through /dev/mtd1.
+  - init-platform: disables the CPLD watchdog (i2c bus 0, addr 0x33, reg
+    0x40 = 0x30) and writes /etc/fw_env.config for uboot-env.
+  - gen-config-platform: onie_machine/onie_platform from the hwinfo board ID.
+  - sysinfo-platform: MAC address and serial number come from the Accton
+    hwinfo (FS_HW_Info_T at SPI 0x300000). eth0 uses this MAC.
+  - There is no TLV EEPROM, so onie-syseeprom does not work.
+  - installer/install-platform: the ONIE updater partitions the eMMC,
+    stores onie.itb on p1 and sets the U-Boot environment (see below).
+    ONIE uninstall and the demo installer do not write eMMC.
+  - u-boot/0007, 0008: ONIE U-Boot for these boards (accton_ecs4655).
+    It is optional; ONIE and SONiC also run with the Accton U-Boot. See
+    "ONIE U-Boot" below. Status: builds; not yet run on hardware.
+
+Cross-Compiling ONIE
+====================
+
+ONIE is built inside the Docker build environment in contrib/build-env
+(Debian 9 "stretch"). Building directly on a newer host distribution
+usually fails, because the ONIE toolchain (crosstool-NG) and packages
+need the older compiler and autotools from stretch. See also
+contrib/build-env/README.md.
+
+Step 1: get the source on the host. This machine is only on the
+accton_ecs4155 branch of the fork, so do not use the "clone-onie" script
+inside the container (it clones upstream ONIE, which does not have it).
+
+  user@host:~$ mkdir --mode=0777 -p ${HOME}/src
+  user@host:~$ git clone -b accton_ecs4155 https://github.com/macauleycheng/onie.git ${HOME}/src/onie
+  user@host:~$ chmod -R a+rwX ${HOME}/src/onie
+
+  The container runs as user "build", whose user ID does not match the
+  host user, so the source tree must be writable by everyone.
+
+Step 2: create the Docker image. Do this once, and again whenever
+contrib/build-env/Dockerfile changes:
+
+  user@host:~$ cd ${HOME}/src/onie/contrib/build-env
+  user@host:~/src/onie/contrib/build-env$ docker build -t onie-build-env .
+
+Step 3: create the container and open a shell in it. ${HOME}/src on the
+host is /home/build/src in the container:
+
+  user@host:~$ docker run -it -v ${HOME}/src:/home/build/src --name onie onie-build-env
+
+  Later, re-use the same container instead of creating a new one:
+
+  user@host:~$ docker start -ai onie
+
+  If the image was rebuilt in step 2, remove the old container first
+  ("docker rm onie") and run step 3 again.
+
+Step 4: build ONIE inside the container:
+
+  build@container:~$ cd src/onie/build-config
+  build@container:~/src/onie/build-config$ make -j4 MACHINEROOT=../machine/accton MACHINE=accton_ecs4655 all
+
+The first build takes 1 to 3 hours (toolchain, kernel and packages are
+downloaded and compiled). Later builds reuse build/ and are much faster;
+do not delete it between builds.
+
+The outputs are in ${HOME}/src/onie/build/images on the host:
+
+  accton_ecs4655-r0.itb                  ONIE FIT image (kernel, initrd, DTB)
+  onie-updater-arm64-accton_ecs4655-r0   ONIE updater (onie-self-update)
+  accton_ecs4655-r0.u-boot               ONIE U-Boot (BL33 only, with DTB).
+                                             Not a flash image by itself, see
+                                             "ONIE U-Boot" below.
+
+To pick up new commits from the fork, run "git pull" in ${HOME}/src/onie
+on the host, then repeat step 4.
+
+Boot ONIE over TFTP (no flash writes)
+=====================================
+
+  Marvell>> setenv ipaddr <DUT_IP>; setenv serverip <TFTP_IP>
+  Marvell>> tftpboot 0x210000000 accton_ecs4655-r0.itb
+  Marvell>> setenv bootargs ${console} ${mem_set}
+  Marvell>> bootm 0x210000000
+
+${console} is "console=ttyS0,115200" and ${mem_set} is "mem=3582M". Do not
+type bootargs by hand: a space after a comma splits it into two kernel
+arguments and the console stays silent after "Starting kernel".
+
+Install ONIE and SONiC
+======================
+
+Target eMMC layout (GPT, /dev/mmcblk0):
+
+  p1  ext4 "ONIE-BOOT"         256MB  ONIE image /onie/onie.itb
+  p2  ext4 "ONIE-TIP-CA-CERT"  200MB  TIP certificates, kept across NOS
+                                      installs
+  p3  "SONiC-OS"               rest   created by the SONiC installer
+
+Step 1: boot ONIE over TFTP (see above), then run the ONIE updater:
+
+  ONIE:/ # onie-stop
+  ONIE:/ # onie-self-update tftp://<TFTP_IP>/onie-updater-arm64-accton_ecs4655-r0
+
+The updater (installer/install-platform) checks the eMMC first:
+
+  eMMC content                         What the updater does
+  -----------------------------------  ------------------------------------
+  Accton layout (recovery/agent/       Waits 10 seconds (Ctrl-C aborts),
+  diag/ecos) or no partitions          then creates a new GPT with p1 and
+                                       p2. ERASES the Accton runtime and
+                                       its configuration.
+  p1 "ONIE-BOOT" and p2 OLS            Replaces /onie/onie.itb only. p2 and
+  (normal ONIE update)                 SONiC are not touched.
+  p1 "ONIE-BOOT" only                  Creates p2, then as above.
+  anything else                        Stops without writing anything.
+
+It then writes the Accton U-Boot environment (SPI NOR mtd1):
+
+  onie_boot  load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs
+             ${console} ${mem_set} && bootm 0x210000000
+             (SONiC's boot menu calls "run onie_boot")
+  preboot    run set_console
+             "boota" is no longer called, because its check_partitions()
+             rewrites the GPT to the Accton layout.
+  bootdelay  3
+             The Accton U-Boot is built with CONFIG_BOOTDELAY=-1. The
+             variable overrides it, so U-Boot shows "Hit any key to stop
+             autoboot" and then runs bootcmd.
+  bootcmd    run onie_boot   (only when no NOS bootcmd is installed yet;
+             the SONiC installer replaces it with its boot menu)
+
+Step 2: reboot. The board boots ONIE from eMMC.
+
+Step 3: install SONiC. The image is about 1GB. TFTP is very slow for this
+size, so use HTTP or a USB stick:
+
+  ONIE:/ # onie-nos-install http://<SERVER>:8080/<sonic-image>.bin
+  or
+  ONIE:/ # mount /dev/sda1 /mnt/usb
+  ONIE:/ # onie-nos-install /mnt/usb/<sonic-image>.bin
+
+The installer reboots into SONiC when it is done.
+
+ONIE U-Boot
+===========
+
+accton_ecs4655-r0.u-boot is U-Boot 2018.03 with the Marvell SDK patch,
+AC5X SoC updates (u-boot/0007) and this board (u-boot/0008):
+
+  - DTB from the Accton ECS4655 loader (UART 328MHz, eMMC HS200, neta0 with
+    88E1510 on MDIO 0)
+  - DRAM size from the DDR firmware (the template U-Boot fixed it at 512MB)
+  - U-Boot environment in SPI NOR at 0x400000, 64KB (same as the Accton
+    U-Boot, so the existing environment is kept)
+  - board_init: PCA9545 mux channel 1, prints the boot flash (CPLD 0x0b)
+  - board_late_init: stops the CPLD boot timer (CPLD 0x40 = 0x30), sets
+    ethaddr and serial# from the Accton hwinfo (SPI NOR 0x300000)
+  - default environment: ONIE standard bootcmd
+    ("run check_boot_reason; run nos_bootcmd; run onie_bootcmd"),
+    onie_bootcmd loads /onie/onie.itb from eMMC p1, onie_boot alias,
+    bootdelay 3
+
+WARNING: accton_ecs4655-r0.u-boot is BL33 only. Writing it to SPI
+flash makes the board unbootable (the boot ROM finds no TIM at offset 0).
+Only write accton_ecs4655-r0-spi-loader.bin (see below).
+
+SPI loader image
+----------------
+
+The AC5X boot ROM reads this layout from SPI NOR offset 0:
+
+  0x000000  TIM header (non-trusted, csum32 of the three images)
+  0x002000  ddr_init.bin  (mv_ddr)
+  0x030000  bl1.bin       (ATF BL1)
+  0x040000  fip.bin       (ATF FIP: BL2, BL31, BL33 = U-Boot)
+
+ONIE builds only BL33. ddr_init, BL1, BL2, BL31 and the Marvell TIM tool
+come from a loader kit exported from the Accton loader build. mv_ddr and
+the TIM tool are under Marvell licenses, so the kit is not in this
+repository. Keep it on internal build machines only.
+
+Step A: export the kit, in the EC_VOB tree after make_loader:
+
+  $ cd EC_VOB/project_build_environment/ecs4155
+  $ ./make_onie_loader_kit ~/src/ecs4655-loader-kit
+  -> ~/src/ecs4655-loader-kit/ and ~/src/ecs4655-loader-kit.tar.gz
+
+  The script checks that ddr_init, BL1, BL2, BL31 and the Accton U-Boot
+  match the Accton loader image of the same build, and stores sha256
+  sums in MANIFEST.
+
+Step B: build ONIE with the kit. The kit must be visible in the container,
+for example under ${HOME}/src:
+
+  build@container:~/src/onie/build-config$ make -j4 MACHINEROOT=../machine/accton \
+      MACHINE=accton_ecs4655 ECS4655_LOADER_KIT=/home/build/src/ecs4655-loader-kit all
+
+  -> build/images/accton_ecs4655-r0-spi-loader.bin
+
+  scripts/mk-spi-loader.py checks the kit MANIFEST, then rebuilds the
+  Accton reference image from the kit and stops unless it is
+  byte-identical. Only then does it build the image with the ONIE U-Boot.
+  The TIM tool needs python3-cryptography (contrib/build-env/Dockerfile;
+  rebuild the Docker image after pulling this change).
+
+  Without ECS4655_LOADER_KIT the build prints a note and makes no SPI
+  loader image.
+
+Step 1: test in RAM (no flash writes). The running Accton U-Boot has
+relocated itself to the top of DRAM, so 0x200000000 (the ONIE U-Boot
+link address) is free:
+
+  Marvell>> tftpboot 0x200000000 accton_ecs4655-r0.u-boot
+  Marvell>> dcache off
+  Marvell>> icache off
+  Marvell>> go 0x200000000
+
+  Check: console output, "Boot Loader Flash", DRAM size, printenv (ethaddr
+  and serial# from hwinfo), mmc info, ping, run onie_boot, and the SONiC
+  boot menu (boot). A power cycle returns to the Accton U-Boot.
+
+Step 2: write the SPI image to the secondary flash. The CPLD (i2c bus 0,
+0x33) register 0x0e selects which flash the SPI controller accesses
+(0x02 = secondary). Read and restore the original value; do not run
+saveenv and do not reset while the secondary flash is selected.
+
+  Marvell>> i2c dev 0
+  Marvell>> i2c md 0x33 0x0e 1                    # note the value
+  Marvell>> sf probe 0
+  Marvell>> sf read 0x210000000 0 0x800000         # whole primary flash
+  Marvell>> i2c mw 0x33 0x0e 0x2
+  Marvell>> i2c md 0x33 0x0e 1                    # must be 02
+  Marvell>> sf probe 0
+  Marvell>> sf update 0x210000000 0 0x800000       # clone: hwinfo + env
+  Marvell>> tftpboot 0x220000000 accton_ecs4655-r0-spi-loader.bin
+  Marvell>> sf update 0x220000000 0 $filesize      # new loader
+  Marvell>> i2c mw 0x33 0x0e <original value>
+  Marvell>> sf probe 0
+
+  The secondary flash then has the ONIE U-Boot and a copy of hwinfo and
+  the environment. The primary flash still has the Accton loader. Boot
+  from the secondary flash with the CPLD procedure from the hardware
+  team; if the new loader does not come up, the CPLD boot timeout falls
+  back to the other flash.
+
+Step 3: only after the secondary flash boots correctly, write the same
+image to the primary flash (0x0e at its original value).
+
+Still manual
+============
+
+  - With the Accton U-Boot, its compiled-in default environment still
+    boots the Accton runtime ("boota"). After "env default -a" in U-Boot,
+    run the ONIE updater again from a TFTP booted ONIE. The ONIE U-Boot
+    does not have this problem.
+  - The ONIE updater does not write the SPI loader. Flashing the ONIE
+    U-Boot is manual (see "ONIE U-Boot").
+  - The Accton runtime cannot run on the ONIE eMMC layout. To go back,
+    restore the Accton GPT and runtime.
+
+Manual fallback (same result as the updater, without it):
+
+  ONIE:/ # mkfs.ext4 -F -L ONIE-BOOT /dev/mmcblk0p1
+  ONIE:/ # mount -t ext4 /dev/mmcblk0p1 /mnt/p1 && mkdir -p /mnt/p1/onie
+  ONIE:/ # tftp -g -r accton_ecs4655-r0.itb -l /mnt/p1/onie/onie.itb <TFTP_IP>
+  ONIE:/ # sync; umount /mnt/p1
+  ONIE:/ # sgdisk -d 2 /dev/mmcblk0; partprobe /dev/mmcblk0
+  ONIE:/ # cat > /tmp/env.txt <<'EOF'
+  onie_boot load mmc 0:1 0x210000000 /onie/onie.itb && setenv bootargs ${console} ${mem_set} && bootm 0x210000000
+  preboot run set_console
+  bootdelay 3
+  EOF
+  ONIE:/ # fw_setenv -f -s /tmp/env.txt
+
+  The SONiC installer then creates p2 and p3 (it deletes p3..p9 and
+  cannot create p2 while the Accton "agent" partition still uses it).
+
+Stop at the U-Boot prompt
+=========================
+
+Press any key during "Hit any key to stop autoboot". If the board was set
+up with the older "preboot run set_console; run bootcmd" (no countdown),
+fix it once from SONiC or ONIE:
+
+  sudo fw_setenv bootdelay 3
+  sudo fw_setenv preboot 'run set_console'
+
+Return to ONIE
+==============
+
+  From U-Boot:  run onie_boot
+  From SONiC:   sudo fw_setenv boot_once 'run onie_boot' && sudo reboot

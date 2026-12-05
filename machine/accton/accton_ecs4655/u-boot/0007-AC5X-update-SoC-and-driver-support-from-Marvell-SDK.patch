@@ -1,0 +1,600 @@
+From 0064d07cc2d5e04ce40fc59a18fd384351b8b297 Mon Sep 17 00:00:00 2001
+From: Macauley_cheng <macauley_cheng@accton.com>
+Date: Mon, 30 Nov 2026 08:49:47 +0000
+Subject: [PATCH 1/2] AC5X: update SoC and driver support from the Marvell AC5X
+ SDK
+
+The Marvell SDK 2020.12 U-Boot used by the template predates AC5X
+support that the AC5X boards need. Take the newer Marvell code used by
+the Accton ECS4655 loader:
+
+- allycat5/cpu.c: DRAM size from the DDR firmware (scratch pad register)
+  instead of a fixed 512MB; single DRAM bank
+- allycat5/soc.c: AC5/AC5X device IDs, SAR init, USB PHY settings
+- mvebu_sar: add ac5_sar driver
+- mvneta: 4GB DDR window for AC5 CnM
+- mvtwsi: delay before reading status (I2C stability)
+- ns16550: program the baud divisor low byte
+- ehci-marvell: trigger AC5 USB PHY calibration on probe
+---
+ arch/arm/mach-mvebu/allycat5/cpu.c |  26 +++--
+ arch/arm/mach-mvebu/allycat5/soc.c | 171 +++++++++++++++++------------
+ drivers/i2c/mvtwsi.c               |  11 ++
+ drivers/misc/mvebu_sar/Makefile    |   4 +
+ drivers/misc/mvebu_sar/ac5_sar.c   | 117 ++++++++++++++++++++
+ drivers/net/mvneta.c               |   8 +-
+ drivers/serial/ns16550.c           |   2 +-
+ drivers/usb/host/ehci-marvell.c    |  15 ++-
+ 8 files changed, 261 insertions(+), 93 deletions(-)
+ create mode 100644 drivers/misc/mvebu_sar/ac5_sar.c
+
+diff --git a/arch/arm/mach-mvebu/allycat5/cpu.c b/arch/arm/mach-mvebu/allycat5/cpu.c
+index f8a2e27..dba4ea4 100644
+--- a/arch/arm/mach-mvebu/allycat5/cpu.c
++++ b/arch/arm/mach-mvebu/allycat5/cpu.c
+@@ -16,17 +16,17 @@
+ #include <asm/armv8/mmu.h>
+ #include <mach/clock.h>
+ #include <mach/soc.h>
+-// #include <mach/fw_info.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
++#define RAM_SIZE	SZ_1G
++
+ static struct mm_region ac5_mem_map[] = {
+-	/* Armada 80x0 memory regions include the CP1 (slave) units */
+ 	{
+-		/* RAM 0.5GB */
++		/* RAM */
+ 		.phys = 0x200000000UL,
+ 		.virt = 0x200000000UL,
+-		.size = SZ_512M,
++		.size = 0,  /* Init in mvebu_dram_init */
+ 		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) |
+ 			 PTE_BLOCK_INNER_SHARE
+ 	},
+@@ -75,30 +75,32 @@ int print_cpuinfo(void)
+ 
+ int mvebu_dram_init(void)
+ {
+-	gd->ram_size = SZ_512M - SZ_1M; /* tbd mvebu_dram_scan_ap_sz(); */
++#define SCRATCH_PAD_REG		0x80010018
++
++	/* return -EINVAL if the /memory node or reg property is missing or invalid */
++	if (-EINVAL == fdtdec_setup_memory_size()) /* override DDR_FW size if DTS is set with size */
++		gd->ram_size = (unsigned long long)(*(unsigned int*)(SCRATCH_PAD_REG)) * 4; /* get size passed from DDR_FW */
+ 
+ 	/* if DRAM size == 0, print error message */
+ 	if (gd->ram_size == 0) {
+ 		pr_err("DRAM size not initialized - check DRAM configuration\n");
+-		printf("\n Using temporary DRAM size of 256MB.\n\n");
+-		gd->ram_size = SZ_256M;
++		printf("\n Using temporary DRAM size of 512MB.\n\n");
++		gd->ram_size = SZ_512M;
+ 	}
+ 
++	ac5_mem_map[0].size = gd->ram_size;
++
+ 	return 0;
+ }
+ 
+ int mvebu_dram_init_banksize(void)
+ {
+ 	/*
+-	 * Config 2 DRAM banks:
+-	 * Bank 0 - max size 4G - 1G
+-	 * Bank 1 - ram size - 4G + 1G
++	 * Config single DRAM bank
+ 	 */
+ 	gd->bd->bi_dram[0].start = CONFIG_SYS_SDRAM_BASE;
+ 
+ 	gd->bd->bi_dram[0].size = gd->ram_size;
+-	/* gd->bd->bi_dram[1].start = SZ_4G;
+-	gd->bd->bi_dram[1].size = gd->ram_size - SZ_4G + SZ_1G; */
+ 
+ 	return 0;
+ }
+diff --git a/arch/arm/mach-mvebu/allycat5/soc.c b/arch/arm/mach-mvebu/allycat5/soc.c
+index 1789bb0..731ecaf 100755
+--- a/arch/arm/mach-mvebu/allycat5/soc.c
++++ b/arch/arm/mach-mvebu/allycat5/soc.c
+@@ -13,8 +13,10 @@
+ #include <dm/device.h>
+ 
+ #define DEVICE_ID_REG   			0x7F90004C
+-#define DEVICE_ID_MASK  			0xffff0
+-#define REV_ID_MASK 				0xf
++#define DEVICE_ID_MASK              0xffff0
++#define REV_ID_MASK                 0xf
++#define DEVICE_ID_OFFSET            4
++#define REV_ID_OFFSET               0
+ 
+ #define AP_DEV_ID_STATUS_REG		(SOC_REGS_PHY_BASE + 0x6F8240)
+ #define JTAG_DEV_ID_STATUS_REG  	(SOC_REGS_PHY_BASE + 0x6F8244)
+@@ -31,7 +33,7 @@
+ #define NF_CLOCK_SEL_MASK   		0x1
+ #define SOC_MUX_NAND_EN_MASK		0x1
+ #define CLOCK_1Mhz  				1000000
+-
++#define AC5X_DEV_ID					0x9800
+ 
+ struct soc_info {
+ 	u32 dev_id;
+@@ -40,13 +42,88 @@ struct soc_info {
+ };
+ 
+ static struct soc_info soc_info_table[] = {
+-	{ 0x1234, 0, "Alleycat5-A1"},
++	/* Two reserved entries for unidentified devices - don't change */
++	{ 0xB4FF, 0x0, "Unidentified Alleycat5"},
++	{ 0x98FF, 0x0, "Unidentified Alleycat5x"},
++
++	{ 0xB400, 0x2, "Alleycat5-plus  98DX2538-A2"},
++	{ 0xB401, 0x2, "Alleycat5-plus  98DX2535-A2"},
++	{ 0xB402, 0x2, "Alleycat5-plus  98DX2532-A2"},
++	{ 0xB403, 0x2, "Alleycat5-plus  98DX2531-A2"},
++	{ 0xB408, 0x2, "Alleycat5  98DX2528-A2"},
++	{ 0xB409, 0x2, "Alleycat5  98DX2525-A2"},
++	{ 0xB40A, 0x2, "Alleycat5  98DX2522-A2"},
++	{ 0xB40B, 0x2, "Alleycat5  98DX2521-A2"},
++	{ 0xB410, 0x2, "Alleycat5-lite  98DX2518-A2"},
++	{ 0xB411, 0x2, "Alleycat5-lite  98DX2515-A2"},
++	{ 0xB412, 0x2, "Alleycat5-lite  98DX2512-A2"},
++	{ 0xB413, 0x2, "Alleycat5-lite  98DX2511-A2"},
++
++	{ 0xB400, 0x1, "Alleycat5-plus  98DX2538-A1"},
++	{ 0xB401, 0x1, "Alleycat5-plus  98DX2535-A1"},
++	{ 0xB402, 0x1, "Alleycat5-plus  98DX2532-A1"},
++	{ 0xB403, 0x1, "Alleycat5-plus  98DX2531-A1"},
++	{ 0xB408, 0x1, "Alleycat5  98DX2528-A1"},
++	{ 0xB409, 0x1, "Alleycat5  98DX2525-A1"},
++	{ 0xB40A, 0x1, "Alleycat5  98DX2522-A1"},
++	{ 0xB40B, 0x1, "Alleycat5  98DX2521-A1"},
++	{ 0xB410, 0x1, "Alleycat5-lite  98DX2518-A1"},
++	{ 0xB411, 0x1, "Alleycat5-lite  98DX2515-A1"},
++	{ 0xB412, 0x1, "Alleycat5-lite  98DX2512-A1"},
++	{ 0xB413, 0x1, "Alleycat5-lite  98DX2511-A1"},
++	{ 0x9800, 0x1, "Alleycat5X 98DX3500M-A1"},
++	{ 0x9806, 0x1, "Alleycat5X 98DX3501M-A1"},
++	{ 0x9801, 0x1, "Alleycat5X 98DX3510M-A1"},
++	{ 0x9802, 0x1, "Alleycat5X 98DX3520M-A1"},
++	{ 0x9803, 0x1, "Alleycat5X 98DX3530M-A1"},
++	{ 0x9804, 0x1, "Alleycat5X 98DX3540M-A1"},
++	{ 0x9805, 0x1, "Alleycat5X 98DX3550M-A1"},
++	{ 0x9820, 0x1, "Alleycat5X 98DX3500-A1"},
++	{ 0x9826, 0x1, "Alleycat5X 98DX3501-A1"},
++	{ 0x9821, 0x1, "Alleycat5X 98DX3510-A1"},
++	{ 0x9861, 0x1, "Alleycat5X 98DX3510H-A1"},
++	{ 0x9841, 0x1, "Alleycat5X 98DX3510MH-A1"},
++	{ 0x9822, 0x1, "Alleycat5X 98DX3520-A1"},
++	{ 0x9823, 0x1, "Alleycat5X 98DX3530-A1"},
++	{ 0x9863, 0x1, "Alleycat5X 98DX3530H-A1"},
++	{ 0x9824, 0x1, "Alleycat5X 98DX3540-A1"},
++	{ 0x9825, 0x1, "Alleycat5X 98DX3550-A1"},
++
++	{ 0xB400, 0x0, "Alleycat5-plus  98DX2538-A0"},
++	{ 0xB401, 0x0, "Alleycat5-plus  98DX2535-A0"},
++	{ 0xB402, 0x0, "Alleycat5-plus  98DX2532-A0"},
++	{ 0xB403, 0x0, "Alleycat5-plus  98DX2531-A0"},
++	{ 0xB408, 0x0, "Alleycat5  98DX2528-A0"},
++	{ 0xB409, 0x0, "Alleycat5  98DX2525-A0"},
++	{ 0xB40A, 0x0, "Alleycat5  98DX2522-A0"},
++	{ 0xB40B, 0x0, "Alleycat5  98DX2521-A0"},
++	{ 0xB410, 0x0, "Alleycat5-lite  98DX2518-A0"},
++	{ 0xB411, 0x0, "Alleycat5-lite  98DX2515-A0"},
++	{ 0xB412, 0x0, "Alleycat5-lite  98DX2512-A0"},
++	{ 0xB413, 0x0, "Alleycat5-lite  98DX2511-A0"},
++	{ 0x9800, 0x0, "Alleycat5X 98DX3500M-A0"},
++	{ 0x9806, 0x0, "Alleycat5X 98DX3501M-A0"},
++	{ 0x9801, 0x0, "Alleycat5X 98DX3510M-A0"},
++	{ 0x9802, 0x0, "Alleycat5X 98DX3520M-A0"},
++	{ 0x9803, 0x0, "Alleycat5X 98DX3530M-A0"},
++	{ 0x9804, 0x0, "Alleycat5X 98DX3540M-A0"},
++	{ 0x9805, 0x0, "Alleycat5X 98DX3550M-A0"},
++	{ 0x9820, 0x0, "Alleycat5X 98DX3500-A0"},
++	{ 0x9826, 0x0, "Alleycat5X 98DX3501-A0"},
++	{ 0x9821, 0x0, "Alleycat5X 98DX3510-A0"},
++	{ 0x9861, 0x0, "Alleycat5X 98DX3510H-A0"},
++	{ 0x9841, 0x0, "Alleycat5X 98DX3510MH-A0"},
++	{ 0x9822, 0x0, "Alleycat5X 98DX3520-A0"},
++	{ 0x9823, 0x0, "Alleycat5X 98DX3530-A0"},
++	{ 0x9863, 0x0, "Alleycat5X 98DX3530H-A0"},
++	{ 0x9824, 0x0, "Alleycat5X 98DX3540-A0"},
++	{ 0x9825, 0x0, "Alleycat5X 98DX3550-A0"},
+ };
+ 
+ static int get_soc_type_rev(u32 *type, u32 *rev)
+ {
+-	*type = 1; // tbd readl(DEVICE_ID_REG) & DEVICE_ID_MASK;
+-	*rev =  2; // tbd readl(DEVICE_ID_REG) & REV_ID_MASK;
++	*type = (readl(DEVICE_ID_REG) & DEVICE_ID_MASK) >> DEVICE_ID_OFFSET;
++	*rev =  (readl(DEVICE_ID_REG) & REV_ID_MASK)    >> REV_ID_OFFSET;
+ 
+ 	return 0;
+ }
+@@ -54,82 +131,39 @@ static int get_soc_type_rev(u32 *type, u32 *rev)
+ 
+ static int get_soc_table_index(u32 *index)
+ {
+-/*    u32 soc_type;
++    u32 soc_type;
+ 	u32 rev, i, ret = 1;
+-	u32 ap_type, sub_rev, ap_rev;
+ 
+ 	*index = 0;
+ 	get_soc_type_rev(&soc_type, &rev);
+-	get_ap_soc_type(&ap_type);
+-	get_ap_soc_rev(&ap_rev);
+-
+ 
+ 	for (i = 0; i < ARRAY_SIZE(soc_info_table) && ret != 0; i++) {
+-		if ((soc_type != soc_info_table[i].soc.module_type) ||
+-			(rev != soc_info_table[i].soc.module_rev) ||
+-			ap_type != soc_info_table[i].ap.module_type ||
+-			(ap_rev != soc_info_table[i].ap.module_rev))
+-			continue;
+-
+-		if (!get_soc_sub_rev(&sub_rev) &&
+-			(sub_rev != soc_info_table[i].sub_rev))
++		if ((soc_type != soc_info_table[i].dev_id) ||
++			(rev != soc_info_table[i].rev_id))
+ 			continue;
+ 
+ 		*index = i;
+ 		ret = 0;
+ 	}
+ 
+-	if (ret)
+-		pr_err("using default SoC info: %s\n",
+-			   soc_info_table[*index].soc_name); */
++	if (ret && ((soc_type & 0xFF00) == AC5X_DEV_ID) )
++		*index = 1;
+ 
+-	return 0;
+-}
++    return ret;
+ 
++}
++static u32 soc_index;
+ static int get_soc_name(char **soc_name)
+ {
+ 	u32 index;
+ 
+ 	get_soc_table_index(&index);
++	soc_index = index;
+ 	*soc_name = soc_info_table[index].soc_name;
+ 
+ 	return 0;
+ }
+ 
+-/* int soc_get_ap_cp_num(void *ap_num, void *cp_num)
+-{
+-	//u32 index;
+-
+-	// get_soc_table_index(&index);
+-	*((u32 *)ap_num) = NULL;
+-	*((u32 *)cp_num) = NULL;
+-
+-	return 0;
+-}*/
+-
+-/* Get SoC's Application Processor (AP) module type and revision */
+-/*static int get_ap_type_rev(u32 *type, u32 *rev)
+-{
+-	u32 index;
+-
+-	get_soc_table_index(&index);
+-	*type = soc_info_table[index].ap.module_type;
+-	*rev = soc_info_table[index].ap.module_rev;
+-
+-	return 0;
+-}*/
+-
+-/* Get SoC's Communication Processor (CP) module type and revision */
+-/*static int get_cp_type_rev(u32 *type, u32 *rev)
+-{
+-	u32 index;
+-
+-	get_soc_table_index(&index);
+-	*type = soc_info_table[index].cp.module_type;
+-	*rev = soc_info_table[index].cp.module_rev;
+-
+-	return 0;
+-}*/
+ 
+ /* Print device's SoC name and AP & CP information */
+ void soc_print_device_info(void)
+@@ -137,7 +171,7 @@ void soc_print_device_info(void)
+ 	char *soc_name = NULL;
+ 
+ 	get_soc_name(&soc_name);
+-
++	mvebu_sar_init();
+ 	printf("SoC: %s\n", soc_name);
+ }
+ 
+@@ -162,16 +196,7 @@ void soc_print_system_cache_info(void)
+ /* Return NAND clock in Hz */
+ u32 mvebu_get_nand_clock(void __iomem *nand_flash_clk_ctrl_reg)
+ {
+-	u32 reg;
+-
+-	if (!nand_flash_clk_ctrl_reg)
+-		return 0;
+-
+-	reg = readl(nand_flash_clk_ctrl_reg);
+-	if (reg & NF_CLOCK_SEL_MASK)
+-		return 400 * CLOCK_1Mhz;
+-	else
+-		return 250 * CLOCK_1Mhz;
++	return 200 * CLOCK_1Mhz;
+ }
+ 
+ /* Select NAND in the device bus multiplexer */
+@@ -189,7 +214,7 @@ int soc_early_init_f(void)
+ {
+ #ifdef CONFIG_MVEBU_SAR
+ /* Sample at reset register init */
+-	//  tbd ?? mvebu_sar_init();
++	mvebu_sar_init();
+ #endif
+ 	return 0;
+ }
+@@ -213,11 +238,11 @@ int mach_cpu_init(void)
+ 		WRITE_MASK(phyBase + 0xC,     0x3000000,   0x2000000);
+ 		WRITE_MASK(phyBase + 0x0,     0x1FF007F,   0x600005);
+ 		WRITE_MASK(phyBase + 0xC,     0x000F000,   0x0002000);
+-		WRITE_MASK(phyBase + 0x8,     0x700,	   0x700);
++		WRITE_MASK(phyBase + 0x8,     0x700,	   0x400); /* Calibration Threshold Setting = 4*/
+ 		WRITE_MASK(phyBase + 0x14,    0x000000F,   0x000000a);
+-		WRITE_MASK(phyBase + 0xC,     0x3000000,   0x3000000);
++		WRITE_MASK(phyBase + 0xC,     0x3700000,   0x3400000); /* Change AMP to 4*/
+ 		WRITE_MASK(phyBase + 0x4,     0x3,  	   0x3);
+-		WRITE_MASK(phyBase + 0x8,     0x80800000,  0x80800000);
++		/* Impedance calibration triggering is performed by USB probe */
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/i2c/mvtwsi.c b/drivers/i2c/mvtwsi.c
+index f9c012f..3ea3a4d 100644
+--- a/drivers/i2c/mvtwsi.c
++++ b/drivers/i2c/mvtwsi.c
+@@ -268,6 +268,17 @@ static int twsi_wait(struct mvtwsi_registers *twsi, int expected_status,
+ 	do {
+ 		control = readl(&twsi->control);
+ 		if (control & MVTWSI_CONTROL_IFLG) {
++			/*
++			 * On Armada 38x it seems that the controller works as
++			 * if it first set the MVTWSI_CONTROL_IFLAG in the
++			 * control register and only after that it changed the
++			 * status register.
++			 * This sometimes caused weird bugs which only appeared
++			 * on selected I2C speeds and even then only sometimes.
++			 * We therefore add here a simple ndealy(100), which
++			 * seems to fix this weird bug.
++			 */
++			ndelay(100);
+ 			status = readl(&twsi->status);
+ 			if (status == expected_status)
+ 				return 0;
+diff --git a/drivers/misc/mvebu_sar/Makefile b/drivers/misc/mvebu_sar/Makefile
+index 412c139..64d4101 100644
+--- a/drivers/misc/mvebu_sar/Makefile
++++ b/drivers/misc/mvebu_sar/Makefile
+@@ -11,3 +11,7 @@ ifdef CONFIG_TARGET_OCTEONTX2_CN913x
+ 	obj-$(CONFIG_TARGET_OCTEONTX2_CN913x) += cp110_sar.o
+ endif
+ 
++
++ifdef CONFIG_TARGET_MVEBU_ALLEYCAT5
++	obj-$(CONFIG_TARGET_MVEBU_ALLEYCAT5) += ac5_sar.o
++endif
+diff --git a/drivers/misc/mvebu_sar/ac5_sar.c b/drivers/misc/mvebu_sar/ac5_sar.c
+new file mode 100644
+index 0000000..978ac9e
+--- /dev/null
++++ b/drivers/misc/mvebu_sar/ac5_sar.c
+@@ -0,0 +1,117 @@
++/*
++ * Copyright (C) 2018 Marvell International Ltd.
++ *
++ * SPDX-License-Identifier:	GPL-2.0
++ * https://spdx.org/licenses
++ */
++
++/* #define DEBUG */
++#include <common.h>
++#include <asm/io.h>
++#include <errno.h>
++#include <fdtdec.h>
++#include <mach/clock.h>
++#include <mvebu/mvebu_chip_sar.h>
++
++#include <sar-uclass.h>
++
++#define BIT_VAL(b)          ( (((unsigned long long)1)<<((b)+1)) -1)
++#define BIT_RANGE(Bl, Bh)   (BIT_VAL(Bh) - BIT_VAL((Bl)-1))
++
++#define PLL_MAX_CHOISE	4
++
++enum {
++	CPU_CLK_ID,
++	DDR_CLK_ID,
++	CORE_CLK_ID,
++	CLK_ID_MAX
++} CLK_TYPE;
++
++enum {
++	AC5,
++	AC5x,
++	CPU_TYPE_LAST
++} CPU_TYPE;
++
++
++static const u32 pll_freq_tbl[CPU_TYPE_LAST][CLK_ID_MAX][PLL_MAX_CHOISE] = {
++	{	/* AC5 */
++		{ 800 * MHz, 1200 * MHz, 1400 * MHz, 1000 * MHz }, /* CPU */
++		{ 1.2 * GHz, 800 * MHz, 0, 0}, /* DDR */
++		{ 396 * MHz, 290 * MHz, 197 * MHz, 0}, /* CORE / FABRIC*/
++	},
++	{	/* AC5x */
++		{ 800 * MHz, 1200 * MHz, 1500 * MHz, 1600 * MHz }, /* CPU */
++		{ 1.2 * GHz, 800 * MHz, 0, 0}, /* DDR */
++		{ 0, 0, 0, 0}, /* CORE / FABRIC*/
++	}
++};
++
++
++static const u32 soc_sar_masks_tbl[CPU_TYPE_LAST][CLK_ID_MAX] = {
++	/* AC5*/
++	/* CPU */           /* DDR */          /* Fabric */
++	{ BIT_RANGE(18,20), BIT_RANGE(16,17), BIT_RANGE(22,23) },
++	/* AC5x*/
++	{BIT_RANGE(8,10), BIT_RANGE(6,7), 1 }
++};
++
++
++int ac5_sar_value_get(struct udevice *dev, enum mvebu_sar_opts sar_opt,
++			struct sar_val *val)
++{
++	u32 *pSarBase = (u32*)(((struct dm_sar_pdata*)dev_get_priv(dev))->sar_base); /* reg is retrieved from DTS */
++	u32 sar_reg_val = readl(pSarBase);
++	u32 mask;
++	unsigned char choise;
++
++	if (sar_opt > SAR_AP_FABRIC_FREQ) {
++		pr_err("AC5-SAR: Unsupported SAR option %d.\n", sar_opt);
++		return -EINVAL;
++	}
++
++	mask = soc_sar_masks_tbl[CPU_TYPE][sar_opt];
++	/* The choise within the bits allocated for a specific PLL */
++	choise = (sar_reg_val & mask) >> (__builtin_ffs(mask) -1);
++
++	val->freq = pll_freq_tbl[CPU_TYPE][sar_opt][choise];
++	return 0;
++}
++
++
++int ac5_sar_init(struct udevice *dev)
++{
++	int ret, i;
++
++	u32 sar_list[] = {
++		SAR_CPU_FREQ,
++		SAR_DDR_FREQ,
++		SAR_AP_FABRIC_FREQ
++	};
++
++	for (i = 0; i < ARRAY_SIZE(sar_list); i++) {
++		ret = mvebu_sar_id_register(dev, sar_list[i]);
++		if (ret) {
++			pr_err("Failed to register SAR %d, for AC5\n",
++			       sar_list[i]);
++			return ret;
++		}
++	}
++
++	CPU_TYPE = ((readl(0x7f90004c) & 0xFF000) >> 12) == 0x98 ? AC5x : AC5;
++
++	return 0;
++}
++
++static const struct sar_ops ac5_sar_ops = {
++	.sar_init_func = ac5_sar_init,
++	.sar_value_get_func = ac5_sar_value_get,
++	.sar_dump_func = NULL,
++};
++
++U_BOOT_DRIVER(ac5_sar) = {
++	.name = "ac5_sar",
++	.id = UCLASS_SAR,
++	.priv_auto_alloc_size = sizeof(struct dm_sar_pdata),
++	.ops = &ac5_sar_ops,
++};
+diff --git a/drivers/net/mvneta.c b/drivers/net/mvneta.c
+index de4d134..5db7b69 100644
+--- a/drivers/net/mvneta.c
++++ b/drivers/net/mvneta.c
+@@ -1360,11 +1360,11 @@ static void mvneta_conf_ac5_cnm_xbar_windows(struct mvneta_port *pp)
+ 	}
+ 
+ 	/*
+-	 * Setup window #0 base 0x0 to target XBAR port 2 (AMB2), attribute 0xb, size 1GB
++	 * Setup window #0 base 0x0 to target XBAR port 2 (AMB2), attribute 0xb, size 4GB
+ 	 * AMB2 address decoder remaps 0x0 to DDR 64 bit base address
+ 	 */
+ 	mvreg_write(pp, MVNETA_WIN_BASE(0), (MVNETA_AC5_CNM_DDR_ATTR << 8) | MVNETA_AC5_CNM_DDR_TARGET);
+-	mvreg_write(pp, MVNETA_WIN_SIZE(0),0x3fff0000);
++	mvreg_write(pp, MVNETA_WIN_SIZE(0),0xffff0000);
+ 	mvreg_write(pp, MVNETA_BASE_ADDR_ENABLE, 0x3e);
+ }
+ 
+@@ -1508,10 +1508,6 @@ static int mvneta_mdio_read(struct mii_dev *bus, int addr, int devad, int reg)
+ 		}
+ 	} while (!(smi_reg & MVNETA_SMI_READ_VALID));
+ 
+-	/* Wait for the data to update in the SMI register */
+-	for (timeout = 0; timeout < MVNETA_SMI_TIMEOUT; timeout++)
+-		;
+-
+ 	return mvreg_read(pp, MVNETA_SMI) & MVNETA_SMI_DATA_MASK;
+ }
+ 
+diff --git a/drivers/serial/ns16550.c b/drivers/serial/ns16550.c
+index 12390a9..18d621f 100644
+--- a/drivers/serial/ns16550.c
++++ b/drivers/serial/ns16550.c
+@@ -148,7 +148,7 @@ int ns16550_calc_divisor(NS16550_t port, int clock, int baudrate)
+ static void NS16550_setbrg(NS16550_t com_port, int baud_divisor)
+ {
+     serial_out(UART_LCR_BKSE | UART_LCRVAL, &com_port->lcr);
+-    // tbd - keep existing value. serial_out(baud_divisor & 0xff, &com_port->dll);
++    serial_out(baud_divisor & 0xff, &com_port->dll);
+     serial_out((baud_divisor >> 8) & 0xff, &com_port->dlm);
+     serial_out(UART_LCRVAL, &com_port->lcr);
+ }
+diff --git a/drivers/usb/host/ehci-marvell.c b/drivers/usb/host/ehci-marvell.c
+index 571de0d..f9798d9 100644
+--- a/drivers/usb/host/ehci-marvell.c
++++ b/drivers/usb/host/ehci-marvell.c
+@@ -85,7 +85,7 @@ void usb_brg_adrdec_setup(struct udevice *dev, void *base)
+ 		debug("## AC5 decoding windows, ctrl[%p]=0x%x, base[%p]=0x%x\n",
+ 			  base + USB_WINDOW_CTRL(0), readl(base + USB_WINDOW_CTRL(0)),
+ 			  base + USB_WINDOW_BASE(0), readl(base + USB_WINDOW_BASE(0)));
+-	} 
++	}
+ 	else
+ 	{
+ 		for (i = 0; i < dram->num_cs; i++) {
+@@ -136,6 +136,8 @@ static int ehci_mvebu_probe(struct udevice *dev)
+ 	struct udevice *regulator;
+ 	int ret;
+ #endif
++	u32 val;
++	void* phy_calib_reg;
+ 
+ 	/*
+ 	 * Get the base address for EHCI controller from the device node
+@@ -178,6 +180,17 @@ static int ehci_mvebu_probe(struct udevice *dev)
+ 		  (uintptr_t)hccr, (uintptr_t)hcor,
+ 		  (uintptr_t)HC_LENGTH(ehci_readl(&hccr->cr_capbase)));
+ 
++#define PHY_CALIB_OFFSET 0x808
++	/* Trigger calibration during each usb start/reset:
++	   BIT 13 to 0, and then to 1
++	*/
++	if (device_is_compatible(dev, "marvell,ac5-ehci")) {
++		phy_calib_reg = (void*)(priv->hcd_base + PHY_CALIB_OFFSET);
++		val = readl(phy_calib_reg) & (~BIT(13));
++		writel(val, phy_calib_reg);
++		writel(val | BIT(13), phy_calib_reg);
++	}
++
+ 	return ehci_register(dev, hccr, hcor, &marvell_ehci_ops, 0,
+ 				 USB_INIT_HOST);
+ }
+-- 
+2.43.0
+

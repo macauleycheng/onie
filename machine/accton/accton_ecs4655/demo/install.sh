@@ -9,10 +9,10 @@ cd $(dirname $0)
 
 echo "Demo Installer: platform: $platform"
 
-# ECS4155: this demo installer is inherited from the G3748 template and
-# writes to /dev/mmcblk0p2, which is the "agent" partition on ECS4155.
-# Disabled until the ECS4155 eMMC layout is defined (stage 2).
-echo "ERROR: demo installer is not supported on ECS4155 yet" >&2
+# ECS4655: this demo installer is inherited from the G3748 template and
+# writes to /dev/mmcblk0p2, which is the "agent" partition on ECS4655.
+# Disabled until the ECS4655 eMMC layout is defined (stage 2).
+echo "ERROR: demo installer is not supported on ECS4655 yet" >&2
 exit 1
 
 install_uimage() {

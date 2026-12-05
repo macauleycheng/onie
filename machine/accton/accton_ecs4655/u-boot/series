@@ -4,4 +4,5 @@
 0004-Enable-CONTROL_OF_SEPARATE-to-make-individual-dtb-fi.patch
 0005-Add-tomcat_alleycat5.h.patch
 0006-Enlarge-CONFIG_SYS_BOOTM_LEN-add-bootm-len-dbg-messa.patch
-
+0007-AC5X-update-SoC-and-driver-support-from-Marvell-SDK.patch
+0008-Add-Accton-ECS4655-board.patch
