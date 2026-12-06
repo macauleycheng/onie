@@ -12,7 +12,7 @@ RUN echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-
     rm -rf /etc/apt/sources.list.d/* && \
     printf "deb http://archive.debian.org/debian/ stretch main\n\
 deb http://archive.debian.org/debian-security stretch/updates main\n" > /etc/apt/sources.list && \
-    apt-get update && apt-get install -y \
+    apt-get update && apt-get install -y --no-install-recommends \
     build-essential stgit u-boot-tools util-linux \
     gperf device-tree-compiler python-all-dev xorriso \
     autoconf automake bison flex texinfo libtool libtool-bin \
@@ -21,7 +21,9 @@ deb http://archive.debian.org/debian-security stretch/updates main\n" > /etc/apt
     libexpat1-dev fakeroot python-sphinx rst2pdf \
     libefivar-dev libnss3-tools libnss3-dev libpopt-dev \
     libssl-dev sbsigntool uuid-runtime uuid-dev cpio \
-    bsdmainutils curl sudo unzip
+    bsdmainutils curl sudo unzip gettext autopoint locales libelf-dev bc libssl-dev \
+    && sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen && locale-gen \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create build user
 RUN useradd -m -s /bin/bash build && \
