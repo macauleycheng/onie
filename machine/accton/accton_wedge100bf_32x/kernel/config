@@ -85,3 +85,7 @@ CONFIG_HID_CP2112=y
 # CONFIG_RTC_DRV_HID_SENSOR_TIME is not set
 # CONFIG_E1000 is not set
 # CONFIG_E1000E is not set
+# The CPU's i801 SMBus would take i2c-0 and shift the CP2112 bridge to
+# i2c-1. init-platform and the sys_eeprom path (7-0050) expect the
+# CP2112 bridge at i2c-0.
+# CONFIG_I2C_I801 is not set
