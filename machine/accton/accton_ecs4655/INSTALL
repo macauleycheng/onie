@@ -42,7 +42,13 @@ the Marvell SDK patch). ECS4655-specific changes:
   - gen-config-platform: onie_machine/onie_platform from the hwinfo board ID.
   - sysinfo-platform: MAC address and serial number come from the Accton
     hwinfo (FS_HW_Info_T at SPI 0x300000). eth0 uses this MAC.
-  - There is no TLV EEPROM, so onie-syseeprom does not work.
+  - busybox: onie-syseeprom reads the ID EEPROM (AT24C04D) at I2C bus 0,
+    address 0x52, behind the TCA9545 mux (0x70, channel 0). The patch
+    busybox/patches/onie-syseeprom-i2c-mux.patch selects the mux channel.
+    MAC and serial number for ONIE still come from the Accton hwinfo.
+    The EEPROM must hold an ONIE TLV ("TlvInfo"); if it is blank or in
+    another format, onie-syseeprom reports a bad header until it is
+    programmed with "onie-syseeprom -s". Not yet verified on hardware.
   - installer/install-platform: the ONIE updater partitions the eMMC,
     stores onie.itb on p1 and sets the U-Boot environment (see below).
     ONIE uninstall and the demo installer do not write eMMC.

@@ -1,0 +1,22 @@
+ECS4655: the ID EEPROM (AT24C04D, address 0x52) is on I2C bus 0 behind the
+TCA9545 mux at 0x70, channel 0. Select that channel before accessing the
+EEPROM. TCA9545 control register: bit n enables channel n, so 0x01 = ch0.
+
+diff --git a/miscutils/24cXX.c b/miscutils/24cXX.c
+--- a/miscutils/24cXX.c
++++ b/miscutils/24cXX.c
+@@ -92,6 +92,14 @@
+ 	CHECK_I2C_FUNC( funcs, I2C_FUNC_SMBUS_READ_WORD_DATA );
+ 	CHECK_I2C_FUNC( funcs, I2C_FUNC_SMBUS_WRITE_WORD_DATA );
+ 
++	/* Select TCA9545 (0x70) channel 0, where the ID EEPROM is */
++	if( ( r = ioctl(fd, I2C_SLAVE, 0x70)) < 0)
++		return r;
++	r = i2c_smbus_write_byte(fd, 0x01);
++	if(r < 0)
++		fprintf(stderr, "Error: setting mux channel: %s\n", strerror(errno));
++	usleep(10);
++
+ 	// set working device
+ 	if( ( r = ioctl(fd, I2C_SLAVE, addr)) < 0)
+ 		return r;
